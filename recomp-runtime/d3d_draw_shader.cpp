@@ -47,6 +47,7 @@ constexpr char kDrawShaderPrologue[] =
     "    float4 taa_jitter; // xy: clip-space offset of 3D scene draws, else zero\n"
     "    row_major float4x4 previous_wvp[4]; // last frame's wvp[], for object motion\n"
     "    float4 motion_flags; // x: write object motion; zw: scene size in pixels\n"
+    "    float4 camera_flags; // x: a character's draw, yzw: time of day's tint (d3d_presenter_d3d11_camera.h)\n"
     "}\n"
     "float fogFactor(float depth) {\n"
     "    if (fog_params.w == 1) return saturate(exp(-depth * fog_params.z));\n"

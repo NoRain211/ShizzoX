@@ -21,7 +21,7 @@ you freeze it.
 | Action | Keyboard | Controller |
 |---|---|---|
 | Move | W A S D | Left stick |
-| Down / up | Q / E | Left / right trigger |
+| Down / up | Q / E | Left / right trigger (the first 15% of a pull does nothing, so a resting trigger does not sink the camera) |
 | Look | Arrow keys, or drag with the right mouse button | Right stick |
 | Zoom in / out | Z / X | (move closer with the left stick) |
 | Faster / slower | Shift / Ctrl (held) | A / B (held) |
@@ -34,6 +34,7 @@ you freeze it.
 | Previous / next swimsuit on the chosen character; hold to scroll, and the suit loads when let go | - / = | D-pad down / up |
 | Screenshot (anywhere; the controller while flying) | F12, or Shift+F12 with [texture replacement](texture-replacement.md) on | Back + A |
 | Next character to animate (the camera turns to her; not in the model viewer) | `\` (backslash) | Left stick click |
+| Camera settings: depth of field, field of view, roll, filters (see below) | Tab | Back, pressed and let go on its own |
 
 While the camera flies, a panel at the top left names the chosen character,
 the animation playing on her (the game's own, or the held clip as its place
@@ -313,6 +314,362 @@ PNG itself, uncompressed, so no image library is needed (tested by
 D3D11 path saved 720x480 PNGs of about 1 MB: two while flying, with the panel
 on screen but not in the picture, and one on the title menu with the camera
 off.
+
+## Camera settings
+
+Tab, or Back pressed and let go without another button, opens a list of
+camera settings in the panel while the camera flies, in pages: Camera, Lens,
+Colour, Light, Girls, Shots and Path. The first line names the page, and left
+and right on it turn the page. Keys 1 to 4 go to a saved camera spot at any
+time while flying, and Shift with them saves the view there. Up and down
+(arrow keys or the d-pad) choose a row and left and right change it; held,
+they keep going.
+
+The settings, the camera spots and the camera path (each view with its look)
+are kept between runs in `.recomp-storage/free-camera-v1.txt` beside the
+game's saves (`camera_store.c`): read when the camera first needs its
+settings, written within a second of a change, as text a value a line, so a
+file from another version reads what it knows. Move her and Record video are
+not kept, so a run never starts moving a girl or recording. Placed girls are
+not kept either. While the list is open the arrows and the d-pad belong to it, and
+the sticks, WASD and the right mouse button still fly.
+
+| Setting | Values |
+|---|---|
+| Reset all camera options | Right, left or A puts every setting back, the field of view too (spots and the path stay) |
+| Depth of field | Off / On |
+| Focus | On her (the character nearest the middle of the picture), Centre of frame, Manual |
+| Focus distance | Shown for "On her"; changing it switches to Manual, 5% a step |
+| Aperture | f/1.4 to f/22 (f/2 at first) |
+| Field of view | 5 to 120 degrees, a degree a step (Z and X still zoom) |
+| Roll | -45 to 45 degrees (turns the camera) |
+| Filter | None, Warm, Cool, Vivid, Muted, Black and white, Sepia |
+| Vignette, Film grain | 0 to 100% |
+| Letterbox | Off, 2.39:1, 1.85:1, 16:9, 4:3, 1:1 |
+| Orbit | Off, Around the focus, Turntable |
+| Track her | Off, Look at her (fly anywhere, aimed at her), Follow her (also rides along with her) |
+| Hand-held | Off, Light, Medium, Strong: the view sways a little, as a camera held in the hands |
+| Ball | Shown / Hidden (in a match or the attract demo) |
+| Other girls | Shown / Hidden |
+| Screenshot size | 1x to 4x the frame, drawn at that size |
+| Time of day | The stage's own, or 06:00 to 22:00 in half hours ([`time-of-day.md`](time-of-day.md)) |
+| Key light angle | -180 to 180 degrees about the vertical; the sun shadows turn with it |
+| Key light strength | 10% to 300% of the stage's own |
+| Rim light | Off, White, Warm, Cool, Pink, Teal: a light on the girls from behind, above and to one side |
+| Fill light | Off, 10% to 100%: a white light on the girls from the camera's side |
+| Ambient occlusion | Off, 25% to 100%: creases and contact (under arms, hair at the neck, feet in the sand) darken |
+| Exposure | -2 to +2 stops in quarters |
+| Contrast | -50% to +50% |
+| Saturation | 0% to 200% |
+| Bloom and glare | 0% to 100%: a glow round bright parts, and a glow and lens ghosts when the sun is in the picture and not covered |
+| Grid | Off, Thirds, Golden ratio, Centre (on screen only, never in screenshots) |
+| Camera spot | 1 to 4: A goes to the spot, X saves the view there |
+| Screenshot background | The scene, or transparent with only the girls kept, plus a depth picture |
+| Backdrop | The scene, or only the girls over Black, Grey studio, White, Green screen or Blue screen |
+| Camera path | Right adds the flown view as the next of up to 16 keyframes, left removes the last |
+| Path length | 2 to 60 seconds |
+| Play path | Right plays the path from its first view, left stops |
+| Record video | On: playing the path records it to an MP4 |
+| Scene speed | Normal, or 1/2, 1/4, 1/8: slow motion |
+| Motion blur | Off, or 4, 8 or 16 pictures averaged into each frame |
+| Pose | Left steps the characters' poses back, right forward (`,` and `.` on the keyboard) |
+| Move her | Off, On: the sticks (or WASD and the arrows) move and turn the chosen girl instead of flying; A on the row puts her back |
+| Saved pose | Slot 1 to 8, and whose pose it keeps |
+| Keep her pose | Right keeps the chosen girl's pose in the slot |
+| Hold the saved pose | On holds the slot's pose on the chosen girl (only a girl of the same kind takes it) |
+| Eye contact | Off, Head, Head and eyes: every girl turns toward the camera |
+| Faces | The same for every girl, or each girl her own (Eyes and Mouth then set the chosen girl's) |
+| Eyes | Natural (blinking), Open, Closed, Wink (not Christie) |
+| Mouth | Natural, Closed, Slight smile, Lips apart, Teeth, Open, Round, Wide open, Pursed, Grin (a girl without one keeps her own face) |
+
+Orbit starts from where the camera is, round the point in focus: the
+character nearest the middle of the picture, else the camera's target. The
+left stick (A and D) and the right stick go round and over, forward and back
+move in and out, and the triggers (Q and E) raise the point; Turntable also
+turns by itself, once in about 18 seconds (`recomp_free_camera_orbit_step` in
+`free_camera.c`). Hiding the other girls first chooses the girl nearest the
+middle of the view, by her hips, and hides the rest as the model viewer does;
+hiding the ball uses the model viewer's ball range, so it works in a match
+and in the attract demo's matches (scene 2).
+
+Roll turns the camera's view about its line of sight after the game builds
+it, so nothing is cropped. A screenshot size above 1x draws the next frame
+that many times wider and taller: the screenshot key (or
+`RECOMP_SCREENSHOT_TRIGGER`; requests pass through
+`recomp_screenshot_set_interceptor`) asks the SDL GPU presenter, which at the
+next present makes its main targets (back buffer, depth, copies and the
+effects' targets) that size, single sampled, draws one frame into them with
+every effect worked out over the whole picture, saves it, and puts its own
+size and MSAA back; the front buffer copy is carried across both ways. The
+camera never moves and the picture is drawn once, so nothing looks different
+on screen but a pause of about a second. Depth of field gathers n² times as
+many taps in that frame (up to 1536), so its blur is as smooth as at 1x. Sizes
+shrink to keep the frame within 16384 pixels a side and 40 million in all
+(4x at 1080p, 7680x4320, fits). The PNG is uncompressed, about 130 MB at
+7680x4320. When no bigger size fits, the frame is saved at its own size.
+
+The key light settings change scene light 0 in the readable light code
+(docs/stage-lights.md): the angle turns its direction and the sun the
+shadows follow about the vertical, the strength scales its colour. Exposure,
+saturation and contrast join the filter's colour matrix. Bloom gathers the
+picture's bright parts around each pixel and lifts the pixel toward them
+(a screen blend, so nothing clips); glare places the sun by projecting its
+direction through the camera of a lit scenery draw, and draws only where the
+view depth there is far, so a palm or a girl in front hides it.
+
+A transparent screenshot keeps only the characters: with the free camera
+setting on, the view-depth target has a second channel that character draws
+set to 1, and the MSAA resolve averages it into soft edges. A draw is hers
+when its WORLD matrix is one of her 32 bones (a rigid piece) or one of the
+palettes 0x000636D0 built this frame from her bones (`0x00B25840`, which
+0x0017D670 loads as WORLD0..WORLD3); props, furniture and the ball are not.
+The shot is taken from the frame after it is asked for, which draws only the
+characters over a clear picture and is saved, not shown; a draw blended by
+its alpha (hair tips) blends the mask by that alpha too, and the saved colour
+is divided by the alpha, so the scene never shows through her hair. The effects pass
+writes it as the frame's alpha and the PNG keeps it (RGBA). Beside it,
+`...-depth.png` is the view depth as grey, white near and black far,
+logarithmic out to 100 units.
+
+A camera path plays through its keyframes along a Catmull-Rom curve
+(`camera_path.c`): position, heading the short way round, pitch, field of
+view and focus, eased in and out over the whole length, one step a frame at
+60 frames a second. Each keyframe also keeps its look, the settings' effects
+when it was added, and a playing path shows the look blended on the same
+timing (`recomp_camera_path_sample_look`): exposure, contrast, saturation,
+bloom, vignette, grain, roll, aperture, the key light, a manual focus and the
+hour (when both views set one) blend, so a path can pull focus, roll, or run
+the day from morning to night; the filter, depth of field on or off, the
+letterbox and the stage's own hour change halfway between views. With Record
+video on, the SDL GPU presenter sends every
+frame shown while it plays (effects included, the panel not) to ffmpeg as raw
+BGRA, which writes an H.264 MP4 beside the screenshots. Frames are downloaded
+into a ring of three buffers and written two presents later, so the GPU is
+not waited on each frame. ffmpeg comes from `RECOMP_FFMPEG`, or Homebrew's or
+the system's; without it the log says so and nothing is recorded. If ffmpeg
+quits (no H.264 encoder, a full disk) the video stops there, the log says so,
+and recording waits until it is turned on again. A screenshot taken while
+recording is left out of the video, which goes on in the same file. The game
+steps once a frame, so a slow encoder slows the scene but not the video.
+
+Hand-held sways what the game is shown (`sway`), never the camera itself, so
+camera spots, paths, tracking and eye contact use the steady view: heading,
+pitch and roll move by sums of slow sines at unrelated rates (about 0.2, 0.6
+and 1.2 degrees at Light, Medium and Strong), and the camera's place by a
+centimetre or two. Its clock steps a frame's time each frame, a motion
+blur's picture a share of one, so a recorded video sways the same however
+fast it was drawn.
+
+Track her keeps the chosen girl (the one \\ or L3 picks) in view while
+flying (`step_tracked`): the camera aims just above her hips, and following,
+it moves with her at the place it was flown to from her, so flying still
+changes where it rides. The point she is tracked by catches up at 6 a second,
+so her steps do not shake the picture. Orbit and a playing path take over
+from it.
+
+A backdrop draws only the girls, over a plain colour, while the camera flies:
+the frame is drawn as a transparent screenshot's is, with every draw that is
+not a character's left out, and starts from the backdrop's colour. The ball,
+the court and the game's overlay are not drawn.
+
+Videos have the game's sound (`audio_capture.c`, `video_sound.h`): while one
+records, the audio output hands its final mix to a ring of two seconds (on
+SDL its postmix callback, divided by the device gain so the sound is at the
+game's own level whatever the volume; on Windows an in-place effect on
+XAudio2's mastering voice), and each video frame written takes its 1/60 s of
+it into a raw file beside the video, so sound and picture stay frame for
+frame together even when frames are slow. When the video stops, ffmpeg adds
+the sound as AAC without encoding the picture again and puts it in place of
+the silent file in one step. Muted (`RECOMP_AUDIO_GAIN=0`, no device) the
+video is silent, as before. In slow motion the sound runs at its own speed.
+
+Ambient occlusion is worked out in the effects pass from the view depth
+alone (`camera_effects_shader.h`), on every presenter that draws it: eight
+pairs of points on opposite sides of the pixel, out to a quarter unit; where
+both of a pair are nearer than the pixel (a crease or a contact) it darkens,
+by up to 75% at full strength, while a slope (one nearer, one farther)
+cancels, and points more than about half a unit away (across a silhouette)
+do not count. It needs the view depth, so it is off where the depth is not
+drawn.
+
+Motion blur draws each frame as the average of 4, 8 or 16 pictures, each
+part of the way from one game frame to the next: slow motion's blend, made
+that many times finer (`step_slow_motion`), at normal speed or slowed. A
+Swap marked as picture i of n (`recomp_d3d_frame_adapter_set_blur`) skips the
+display wait unless it is the last; the SDL GPU presenter adds each picture,
+effects included, into a half-float target weighted 1/n and shows, saves or
+records the sum on the last (`blurAdd`). A camera path takes n pictures a
+frame, so it keeps its length. A big or transparent screenshot's frame is
+not blurred.
+
+Slow motion freezes the scene and steps it one frame in every 2, 4 or 8
+shown. P holds it where it is, and P again lets it go on slowly. At 60 Hz (no `RECOMP_GAME_HZ`) it is smooth: each frame shown is part
+of the way between the last two steps, a step late, so the girls, the ball
+and the foliage move every frame and a recorded video is smooth too
+(`slow_motion.c`). After each step it samples what the high-refresh display
+passes blend (`game_display.c`): the ball's position and spin, each
+character's place, heading and three bone banks, the scene lights, the boats
+and the foliage's sway. Bones blend as rigid turns. A character who moves
+more than half a unit in a frame, or comes or goes, or the ball more than
+two, is not slid. Joints are drawn with a second bank, each bone's inverse
+(0x004D72F0 + n * 0x800), which 0x000AE3F0 derives only as the scene runs;
+each blended bone's inverse is written there too, or limbs come apart at the
+joints. The step itself runs unseen
+(`recomp_game_hide_pass`): its backbuffer draws are skipped and its Swap
+neither presents nor waits for the display, as a hidden high-refresh tick's
+does, so it costs no frame on screen. Everything blended is game state, so
+before the scene runs on (a step, or a thaw: `recomp_scene_freeze_set_run_hook`)
+the newest sample goes back exactly. A girl hidden or shown since the last
+sample is left as she is until the next. Above 60 Hz slow motion steps
+without blending. Stepping poses back works on a frozen
+scene: every skeleton build records each character's 32 bones (0x004D3650 +
+n * 0x800) and her root block (0x004D6FF0 + n * 0xBC), which her bones are
+drawn relative to, for the last 600 frames (`recomp_actor_pose_history_step`),
+and stepping back puts a frame's back, then derives the joint banks from those
+bones as the scene would (0x000AE350, then 0x000AE3F0, which writes each
+bone's inverse; without them a stepped-back girl's elbows and ankles tear,
+since the banks still hold the newest frame's). A frozen scene builds no skeletons, so
+they stay; stepping forward goes through the history and then runs the scene
+a frame. Only the characters go back: the ball, the camera and everything
+else stay where the newest frame left them. The root block is her whole
+state, so before the scene runs on (a step or a thaw) the newest frame's is
+put back, and a frame whose character type differs (from before a scene
+change) is left out.
+
+Eye contact uses the game's own look-at, which turns a girl's neck and head
+toward the ball (its position at `0x00416630`) by her look weight (the float
+at +0x164 of her look record, `0x005E5FE8 + n * 0x180`, which 0x000B01E0
+works out as it builds her skeleton and hands to the look-at, 0x000B1B50):
+for each build the camera's position stands in for the ball at
+full weight, and both are put back after. The game limits the turn (60
+degrees each way, 60 down, 10 up; the neck takes 30% and the head 70%). With
+eyes, each eye bone (21 and 17) then turns toward the camera about its own
+centre by up to 23 degrees, taking its +Z as its line of sight (measured: with
+the camera 60 degrees to her side the head's +Z ends 39 degrees off it, the
+eyes' 22 degrees nearer than the head's).
+
+A frozen scene builds no skeletons, so with eye contact on each frozen frame
+builds them again (`recomp_actor_pose_look_while_frozen`), as the game does
+when it pauses its own world: 0x000AF380 with 0x004D56EF set still runs the
+build and the joint banks (0x000AE350, 0x000AE3F0) but does not step the
+animation. Her pose stays as it was (the hips do not move) and her head
+follows the camera: in a frozen match with the camera strafing round her, her
+hips went from 87 to 29 degrees off the line to the camera while her head
+stayed within 4 to 7 degrees of it once inside the game's turn limit. These
+builds are not added to the pose history, and slow
+motion and stepped-back poses are left alone. 0x000AE3F0 inverts each bone
+through the scratch matrix at 0x00A24190, which is put back after.
+
+Eyes and Mouth hold a face shape on every girl, or with Faces set to each
+girl her own, on the chosen girl (the free camera keeps a choice per girl and
+the rows show and change hers), so a group shot can mix expressions. A girl's face is a morph
+mesh (`docs/body-morph.md`) with two blend records in her block at
+`0x004C9CA0 + n * 0xBC`: her mouth at `+0x3C` (10 shapes) and her eyes at
+`+0x90` (6 shapes; the game blinks between 0 and 1). The blend
+(`0x00064FD0`, `body_morph_adapter.c`) is given the held shape in place of
+the game's and marked to blend again, and the game's own record is put back
+after, so its own animation returns as soon as the row goes back to
+Natural. The girls' face sets differ (eyes 2 to 7 shapes, mouths 7 to 15), so the
+shapes were found by holding each shape of each girl in a frozen scene and
+photographing her face. Every girl begins the same: eyes 0 open and 1 closed
+(the game blinks between them); mouth 0 closed, 1 open (the game's talking
+shape), 2 teeth, 3 pursed, 4 lips apart, 5 round. The rest are hers, looked
+up by her type (the byte at +1 of her state record, `GIRL_SHAPES` in
+`camera_settings.c`): a wink is Helena's 2, Kasumi's 4, Tina's 2, Lei
+Fang's 6, Ayane's 4, Hitomi's 2 and Lisa's 2 (Christie has only open and
+closed); a slight smile Helena's, Kasumi's and Hitomi's 8 and Lei Fang's 12;
+wide open Helena's and Kasumi's 9 and Hitomi's 6; a grin Lei Fang's 11 and
+Lisa's 6. A girl without the shape keeps her own face. Tina's mouth was not
+framed in that run, so hers rely on the shared first six. The blend runs in a frozen scene too.
+
+The pose library keeps up to eight poses (`pose_library.c`) and holds one on
+a girl. A pose is her 32 bones kept relative to where she stands and which
+way she faces (her hips' place on the ground and their facing, level), so a
+held pose keeps its own shape, height and tilt and goes wherever the game
+moves her, turned her way; each skeleton build is replaced by it
+(`hold_bones`), before Move her moves it. Bones carry a girl's proportions,
+so a pose is held only by a girl of the type it was kept from (Kasumi's on
+Kasumi). The library is kept between runs with the settings; a hold is not,
+and Reset all or putting the camera away lets every hold go. In a match
+with the chosen girl holding a pose, her hips stayed at the kept height
+(1.09) while the game moved her across the court.
+
+Move her places the chosen girl elsewhere for a picture: her offset along the
+ground and turn about her hips are applied to her bones after each skeleton
+build (`place_bones`), so only her drawn skeleton moves, not the game's idea
+of where she is. A frozen scene builds her again once after each change.
+With eye contact, the camera she looks at is moved back into her own frame
+first, so she still looks at it. Reset all, and putting the camera away,
+put every girl back.
+
+The rim and fill lights are directional lights the draw adapter adds after
+the game's own to the characters' lit draws (`recomp_d3d_draw_set_extra_lights`),
+placed from the camera each frame (`apply_studio_lights`): the rim from
+behind her (level, whatever the camera's pitch), above and to one side, so
+the tops of her hair and shoulders and one edge catch it; the fill from the
+camera's side and a little above, so her shadows soften. They light by the
+game's own diffuse model, so a rim light tints the surfaces that face up or
+away rather than drawing a sharp outline.
+
+The effects apply only while the camera flies and only to the window and
+screenshots; the game's own copies of its frame stay as it drew them. The
+rows, their pages and their steps are
+`recomp-runtime/camera_settings.c`; what the presenter draws is
+`camera_effects.h`.
+
+The blur is a thin lens on a full-frame camera: the field of view gives the
+focal length on a 24 mm tall sensor, a world unit counts as a metre, and the
+circle of confusion is f^2 / (N (s - f)) * |d - s| / d for focus distance s,
+f-number N and depth d, limited to 1.6% of the frame's height. A narrow field
+of view therefore blurs more at the same f-number, as a long lens does.
+
+**macOS and Linux only for now.** The SDL GPU presenter draws the effects in
+one pass at present: with the free camera setting on, every main-target draw
+also writes its view depth (clip w) into a half-float target beside the
+colour (resolved from MSAA when it is on), cleared with the depth buffer and
+written only by draws that write depth. Depth of field gathers along a
+golden-angle spiral, weighting each tap by whether its own blur reaches the
+pixel, and a tap behind the pixel may spread no further than the pixel's own
+blur, so a sharp foreground keeps its edge. A frame whose depth was not
+drawn (a held picture or a scene change) gets no blur. "On her" takes the
+view depth of the character part nearest the middle of the picture: skinned
+draws (`recomp_actor_pose_character_world`); with none on screen it focuses
+on the centre. The game's 2D overlay takes the depth beneath it, so it blurs
+with the scene; H hides it.
+
+### On Windows (D3D11)
+
+The D3D11 presenter draws the same effects (`d3d_presenter_d3d11_camera.h`),
+from the same shader source made HLSL (`camera_effects_shader.h`). With
+`RECOMP_FREE_CAMERA` set (and the debug g-buffer and motion vectors, which
+DLSS turns on, both off: they use that target), every draw shader also
+writes a second target as the SDL GPU presenter's do
+(`cameraDepthShaderSource`): the view depth (clip w, through `TEXCOORD9`), 1
+where a character draws (`camera_flags.x`, set from the draw's character
+flag) and the draw's alpha. It is bound beside the main target while the
+effects are on, cleared to far with the scene's depth, written where a draw
+writes depth and blended by alpha where the draw blends by alpha; at present
+it is resolved and the effects read it. So depth of field (on her: the
+subject comes from the characters' draws, `recomp_effects::observeDraw`, shared
+with the SDL GPU presenter), the glare hidden behind things, backdrops,
+transparent screenshots (the next frame, with only the characters over
+nothing, saved with its alpha and depth picture, not shown), motion blur and
+Record video (ffmpeg from `RECOMP_FFMPEG` or the PATH) work there too, and
+time of day tints the baked stage and sky as on SDL GPU (`camera_flags.yzw`
+on unlit draws and backgrounds before the scene, and the lights of lit
+scenery; `sceneTint`). Big
+screenshots work as on SDL GPU (`startBigShot`, `resizeMain`,
+`finishBigShot`): the guest's main target and its depth are made again n
+times larger, single sampled, for one frame; buffer copies follow the size
+when next made, main-sized custom depths are dropped, and the picture the
+window would show is saved from the GPU (`savePicture`, or `saveLayers` for
+a transparent one), not shown, since the swap chain keeps its own size. With
+VRR's output, SMAA, the g-buffer, RTGI, motion vectors or gamma on, which keep main-sized
+targets of their own or change what is shown, the frame is saved at its own
+size. This was written and compiled (llvm-mingw) without a Windows
+machine to run it on, and its shaders were checked only with glslang's HLSL
+front end; anything that fails to set up leaves the frame as the game drew
+it.
 
 ## Debugging
 

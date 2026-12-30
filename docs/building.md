@@ -129,12 +129,13 @@ Graphics page, or set `RECOMP_RENDERER=vulkan` before `RunGame.cmd`, to play
 with it. It needs a Vulkan driver and compiles its shaders at run time with
 `shaderc.dll`, which CMake downloads from Maven Central (LWJGL 3.4.3, checked
 by SHA-256) and copies beside the runner. It uses the resolution, MSAA and
-fog choices: SMAA, VRR pacing, sun shadows, per-pixel lighting, smooth
+fog choices: SMAA, VRR pacing, per-pixel lighting, smooth
 normals, RTGI, texture packs and the F5 to F11 RTGI keys belong to the
 Direct3D 11 renderer. Builds made before it have no Vulkan runner; build the
 game again to use it.
 
-On D3D11, **Sun shadows** (`RECOMP_D3D_SUN_SHADOW=1`, off by default) include
+**Sun shadows** (`RECOMP_D3D_SUN_SHADOW=1`, off by default; D3D11, and Metal
+and Vulkan one frame behind) include
 court posts, palm trunks and leaves, and the volleyball net tape and rope.
 Leaves cast through texture alpha; blended foliage uses a half-alpha cutoff.
 The map keeps its fixed court-area resolution. Verified original post and

@@ -41,6 +41,8 @@
     "docs/gbuffer.md",
     "docs/title-idle.md",
     "docs/free-camera.md",
+    "docs/stage-lights.md",
+    "docs/time-of-day.md",
     "docs/model-viewer.md",
     "docs/swimsuit-unlock.md",
     "docs/body-joints.md",

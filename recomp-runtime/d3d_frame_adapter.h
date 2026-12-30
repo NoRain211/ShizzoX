@@ -45,6 +45,10 @@ enum {
     RECOMP_PRESENT_HOLD_ROLLBACK = 4u,
 };
 void recomp_d3d_frame_adapter_hold_present(uint32_t reason, bool hold);
+/* Motion blur: the next Swap is picture `index` of `count`, which the
+   presenter averages into one frame; all but the last skip the display
+   wait. Applies to that Swap only. */
+void recomp_d3d_frame_adapter_set_blur(uint32_t index, uint32_t count);
 /* Shows the last presented frame again with the current overlay screen,
    for a notice while the game waits at a frame boundary. Guest state is
    untouched. */

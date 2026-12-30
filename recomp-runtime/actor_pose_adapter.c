@@ -8,7 +8,9 @@
 
 #ifdef RECOMP_FULL_PROGRAM
 #include "runtime.h"
+#include <stdlib.h>
 #include "animation_probe.h"
+#include "d3d_frame_adapter.h"
 
 /* Animation select: plays a chosen clip on a character and holds it.
 
@@ -60,9 +62,16 @@ enum {
     SHARED_BANK_ENTRY = 4u,
     BANK_PLACEHOLDER = 0xFA4u,
     ROOT_FIRST = 0x004D6FF0u,
+    /* Each character's look record: +0x164 her look weight (float). */
+    LOOK_FIRST = 0x005E5FE8u,
+    LOOK_STRIDE = 0x180u,
     ROOT_STRIDE = 0xBCu,
     ROOT_POSITION = 0x08u,
     BUILD_SKELETON = 0x000B01E0u,
+    BUILD_PALETTE = 0x000636D0u,
+    /* The draw palette 0x000636D0 builds: up to four world matrices. */
+    PALETTE = 0x00B25840u,
+    PALETTES_KEPT = 32u,
     BONE_FIRST = 0x004D3650u,
     BONE_STRIDE = 0x800u,
     BONE_COUNT = 32u,
@@ -80,6 +89,40 @@ enum {
 static const float HIDE_DEPTH = 100.0f;
 
 void sub_000B01E0(void);
+void sub_000AE350(void);
+void sub_000AE3F0(void);
+
+/* Rebuilding a frozen scene's skeletons for eye contact. */
+static bool rebuilding_frozen;
+
+/* Where the free camera has put each character: moved along the ground and
+   turned about her hips, applied to her bones after each build. `pivot` is
+   her hips before the move, as last built; `placement_dirty` asks a frozen
+   scene to build her again. */
+static struct {
+    bool set;
+    float offset[2];  /* x, z */
+    float turn;       /* radians about the vertical */
+    float pivot[3];
+} placed[4];
+static bool placement_dirty;
+
+/* Turns (x, z) about the vertical by `angle`, as the key light turns. */
+static void turn_level(float *x, float *z, float angle)
+{
+    const float c = cosf(angle), s = sinf(angle), a = *x, b = *z;
+    *x = c * a + s * b;
+    *z = -s * a + c * b;
+}
+
+/* Moves a just-built skeleton to where she was put. */
+static void place_bones(uint32_t actor);
+
+/* The pose library, and the slot each character holds (-1 none). */
+static RecompPoseSlot library[RECOMP_POSE_SLOTS];
+static int held_pose[4] = {-1, -1, -1, -1};
+static void hold_bones(uint32_t actor);
+void sub_000636D0(void);
 
 static struct {
     uint32_t actor;
@@ -171,6 +214,13 @@ void recomp_actor_pose_set_hidden(uint32_t mask)
     pose.hidden = mask;
 }
 
+bool recomp_actor_pose_hips(uint32_t actor, float point[3])
+{
+    if (!active(actor) || (pose.hidden & (1u << actor)) != 0u) return false;
+    recomp_guest_load(point, bone_of(actor, 0u) + 12u * sizeof(float), 3u * sizeof(float));
+    return true;
+}
+
 bool recomp_actor_pose_focus(float point[3])
 {
     if (!active(pose.actor)) recomp_actor_pose_next_actor();
@@ -207,12 +257,15 @@ static void lower_bones(uint32_t actor, float depth)
     }
 }
 
-static void build_skeleton(void)
+static void build_skeleton(void);
+
+static void build_skeleton_inner(void)
 {
     uint32_t actor = recomp_runtime.registers.eax;
     /* Some scenes build skeletons in a task that also draws, which a frozen
-       scene keeps running (the pool): keep the pose already built. */
-    if (actor < ACTOR_COUNT && recomp_scene_freeze_holding()) {
+       scene keeps running (the pool): keep the pose already built, unless
+       eye contact rebuilds it (recomp_actor_pose_look_while_frozen). */
+    if (actor < ACTOR_COUNT && recomp_scene_freeze_holding() && !rebuilding_frozen) {
         recomp_runtime.registers.esp += 4u;
         return;
     }
@@ -239,8 +292,53 @@ static void build_skeleton(void)
     }
 }
 
+/* Each draw of a character is preceded by 0x000636D0 building its palette
+   (0x00B25840) from her bones (the bank in [ESP+4]), which 0x0017D670 then
+   loads as WORLD0..WORLD3. A frame's palettes from character banks are kept,
+   so a draw can be told for hers by its WORLD matrix; scenery and props are
+   drawn from palettes of their own, or none. */
+static struct {
+    uint32_t frame;
+    unsigned count;
+    float matrices[PALETTES_KEPT][4][16];
+} palettes;
+
+static void build_palette(void)
+{
+    const uint32_t bank = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    RecompFunction observed = recomp_animation_probe_lookup_manual(BUILD_PALETTE);
+    if (observed != NULL) observed();
+    else sub_000636D0();
+    const uint32_t offset = bank - BONE_FIRST;
+    if (bank < BONE_FIRST || offset % BONE_STRIDE != 0u || offset / BONE_STRIDE >= ACTOR_COUNT) return;
+    const uint32_t frame = recomp_d3d_frame_adapter_swap_counter();
+    if (palettes.frame != frame) {
+        palettes.frame = frame;
+        palettes.count = 0u;
+    }
+    if (palettes.count == PALETTES_KEPT) return;
+    recomp_guest_load(palettes.matrices[palettes.count++], PALETTE, sizeof palettes.matrices[0]);
+}
+
+bool recomp_actor_pose_character_world(const float world[16])
+{
+    if (palettes.frame == recomp_d3d_frame_adapter_swap_counter())
+        for (unsigned p = 0u; p < palettes.count; ++p)
+            for (unsigned m = 0u; m < 4u; ++m)
+                if (memcmp(palettes.matrices[p][m], world, sizeof palettes.matrices[p][m]) == 0) return true;
+    /* Rigid pieces are drawn at a bone itself. */
+    for (uint32_t actor = 0u; actor < ACTOR_COUNT; ++actor) {
+        if (!active(actor)) continue;
+        const uint8_t *bones = recomp_memory(bone_of(actor, 0u), BONE_COUNT * BONE_SIZE);
+        for (unsigned bone = 0u; bone < BONE_COUNT; ++bone)
+            if (memcmp(bones + bone * BONE_SIZE, world, 64u) == 0) return true;
+    }
+    return false;
+}
+
 RecompFunction recomp_actor_pose_lookup_manual(uint32_t guest_address)
 {
+    if (guest_address == BUILD_PALETTE) return build_palette;
     return guest_address == BUILD_SKELETON ? build_skeleton : NULL;
 }
 
@@ -347,6 +445,304 @@ void recomp_actor_pose_release(void)
     fprintf(stderr, "recomp pose: character %u released\n", pose.actor);
 }
 
+/* Pose history: every character's bones after each frame's skeleton build,
+   for the last HISTORY frames, so a frozen scene can step back through them.
+   A frozen scene builds no skeletons, so bones put back stay until it runs. */
+enum { HISTORY = 600u };
+static struct {
+    uint32_t frame[HISTORY];
+    uint8_t bones[HISTORY][ACTOR_COUNT][BONE_COUNT * BONE_SIZE];
+    /* Each character's root block: bones are drawn relative to it. */
+    uint8_t roots[HISTORY][ACTOR_COUNT][ROOT_STRIDE];
+    unsigned newest, count, back;
+} history;
+
+static void record_bones(uint32_t actor)
+{
+    const uint32_t frame = recomp_d3d_frame_adapter_swap_counter();
+    if (history.count == 0u || history.frame[history.newest] != frame) {
+        history.newest = (history.newest + 1u) % HISTORY;
+        history.frame[history.newest] = frame;
+        if (history.count < HISTORY) ++history.count;
+        /* A new frame starts from the last one's bones for characters not built in it. */
+        const unsigned last = (history.newest + HISTORY - 1u) % HISTORY;
+        if (history.count > 1u) {
+            memcpy(history.bones[history.newest], history.bones[last], sizeof history.bones[0]);
+            memcpy(history.roots[history.newest], history.roots[last], sizeof history.roots[0]);
+        }
+    }
+    history.back = 0u;
+    recomp_guest_load(history.bones[history.newest][actor], bone_of(actor, 0u), BONE_COUNT * BONE_SIZE);
+    recomp_guest_load(history.roots[history.newest][actor], root_of(actor), ROOT_STRIDE);
+}
+
+/* Eye contact (recomp_actor_pose_set_look): the game's own look-at turns a
+   character's neck and head toward the ball (0x00416630) by her look weight
+   (+0x164 of her look record, 0x005E5FE8 + n * 0x180, which 0x000B01E0
+   works out from EAX and hands to the look-at, 0x000B1B50, in ESI). For
+   the build, the camera stands in for the ball at full weight; then each
+   eye bone (21 and 17) turns toward the camera about its own centre, its +Z
+   the line of sight. */
+static struct {
+    bool on, eyes;
+    float eye[3];
+} look;
+
+void recomp_actor_pose_set_look(bool on, bool eyes, const float eye[3])
+{
+    look.on = on;
+    look.eyes = eyes;
+    if (eye != NULL) memcpy(look.eye, eye, sizeof look.eye);
+}
+
+static void aim_eye(uint32_t actor, uint32_t bone)
+{
+    float m[16];
+    recomp_guest_load(m, bone_of(actor, bone), sizeof m);
+    if (m[15] == 0.0f) return;
+    float d[3] = {look.eye[0] - m[12], look.eye[1] - m[13], look.eye[2] - m[14]}, local[3];
+    for (unsigned r = 0u; r < 3u; ++r) local[r] = d[0] * m[r * 4u] + d[1] * m[r * 4u + 1u] + d[2] * m[r * 4u + 2u];
+    const float limit = 0.4f;
+    float yaw = atan2f(local[0], local[2]), pitch = atan2f(-local[1], sqrtf(local[0] * local[0] + local[2] * local[2]));
+    if (!(local[2] > 0.0f)) return; /* behind her: leave the eyes */
+    yaw = yaw > limit ? limit : yaw < -limit ? -limit : yaw;
+    pitch = pitch > limit ? limit : pitch < -limit ? -limit : pitch;
+    /* In the bone's own frame: turn about its Y, then its X; rows are axes. */
+    const float cy = cosf(yaw), sy = sinf(yaw), cp = cosf(pitch), sp = sinf(pitch);
+    const float turn[3][3] = {{cy, 0.0f, -sy}, {sy * sp, cp, cy * sp}, {sy * cp, -sp, cy * cp}};
+    float out[16];
+    memcpy(out, m, sizeof out);
+    for (unsigned r = 0u; r < 3u; ++r)
+        for (unsigned c = 0u; c < 3u; ++c)
+            out[r * 4u + c] = turn[r][0] * m[c] + turn[r][1] * m[4u + c] + turn[r][2] * m[8u + c];
+    recomp_guest_store(bone_of(actor, bone), out, sizeof out);
+}
+
+static void build_skeleton(void)
+{
+    const uint32_t actor = recomp_runtime.registers.eax;
+    const uint32_t state_address = LOOK_FIRST + actor * LOOK_STRIDE;
+    /* A frozen scene's build is skipped (build_skeleton_inner), unless the
+       free camera builds it again (recomp_actor_pose_look_while_frozen). */
+    const bool skipped = actor < ACTOR_COUNT && recomp_scene_freeze_holding() && !rebuilding_frozen;
+    const bool looking = look.on && actor < ACTOR_COUNT && !skipped;
+    float ball[3], weight = 0.0f;
+    if (looking) {
+        recomp_guest_load(ball, 0x00416630u, sizeof ball);
+        recomp_guest_load(&weight, state_address + 0x164u, sizeof weight);
+        const float full = 1.0f;
+        /* A girl who was moved looks from where the game thinks she is. */
+        float eye[3] = {look.eye[0], look.eye[1], look.eye[2]};
+        if (placed[actor].set) {
+            float x = eye[0] - placed[actor].pivot[0] - placed[actor].offset[0];
+            float z = eye[2] - placed[actor].pivot[2] - placed[actor].offset[1];
+            turn_level(&x, &z, -placed[actor].turn);
+            eye[0] = placed[actor].pivot[0] + x;
+            eye[2] = placed[actor].pivot[2] + z;
+        }
+        recomp_guest_store(0x00416630u, eye, sizeof eye);
+        recomp_guest_store(state_address + 0x164u, &full, sizeof full);
+    }
+    build_skeleton_inner();
+    if (actor < ACTOR_COUNT && !skipped) hold_bones(actor);
+    if (actor < ACTOR_COUNT && !skipped) place_bones(actor);
+    if (looking) {
+        recomp_guest_store(0x00416630u, ball, sizeof ball);
+        recomp_guest_store(state_address + 0x164u, &weight, sizeof weight);
+        if (look.eyes && (pose.hidden & (1u << actor)) == 0u) {
+            aim_eye(actor, 21u);
+            aim_eye(actor, 17u);
+        }
+    }
+    if (actor < ACTOR_COUNT && !skipped && !rebuilding_frozen) record_bones(actor);
+}
+
+/* A frozen scene builds no skeletons, so eye contact would leave her looking
+   where she was. With it on, each frozen frame builds every character's
+   skeleton again as the game does when it pauses its own world (0x000AF380
+   with 0x004D56EF set: the build, then the joint banks from the bones,
+   0x000AE350 and 0x000AE3F0, without stepping the animation), so her head
+   follows the camera. Not added to the pose history. 0x000AE3F0 inverts
+   each bone through the scratch matrix at 0x00A24190, which is put back. */
+void recomp_actor_pose_look_while_frozen(void)
+{
+    if ((!look.on && !placement_dirty) || !recomp_scene_freeze_holding() || history.back != 0u) return;
+    placement_dirty = false;
+    const RecompRegisters registers = recomp_runtime.registers;
+    RecompFpuContext fpu;
+    recomp_fpu_context_save(&fpu);
+    uint8_t scratch[64];
+    recomp_guest_load(scratch, 0x00A24190u, sizeof scratch);
+    rebuilding_frozen = true;
+    for (uint32_t actor = 0u; actor < ACTOR_COUNT; ++actor) {
+        if (!active(actor)) continue;
+        recomp_runtime.registers.esp = registers.esp - 4u;
+        *recomp_memory_u32(recomp_runtime.registers.esp) = 0u;
+        recomp_runtime.registers.eax = actor;
+        build_skeleton();
+        recomp_runtime.registers.esp = registers.esp - 4u;
+        *recomp_memory_u32(recomp_runtime.registers.esp) = 0u;
+        recomp_runtime.registers.edx = actor;
+        sub_000AE350();
+        recomp_runtime.registers.esp = registers.esp - 4u;
+        *recomp_memory_u32(recomp_runtime.registers.esp) = 0u;
+        recomp_runtime.registers.eax = actor;
+        sub_000AE3F0();
+    }
+    rebuilding_frozen = false;
+    recomp_guest_store(0x00A24190u, scratch, sizeof scratch);
+    recomp_runtime.registers = registers;
+    recomp_fpu_context_restore(&fpu);
+}
+
+static void place_bones(uint32_t actor)
+{
+    if (!placed[actor].set) return;
+    recomp_guest_load(placed[actor].pivot, bone_of(actor, 0u) + 12u * sizeof(float), sizeof placed[actor].pivot);
+    const float *p = placed[actor].pivot, turn = placed[actor].turn;
+    for (uint32_t bone = 0u; bone < BONE_COUNT; ++bone) {
+        float m[16];
+        const uint32_t address = bone_of(actor, bone);
+        recomp_guest_load(m, address, sizeof m);
+        if (m[15] == 0.0f) continue;
+        for (unsigned row = 0u; row < 3u; ++row) turn_level(&m[row * 4u], &m[row * 4u + 2u], turn);
+        float x = m[12] - p[0], z = m[14] - p[2];
+        turn_level(&x, &z, turn);
+        m[12] = p[0] + x + placed[actor].offset[0];
+        m[14] = p[2] + z + placed[actor].offset[1];
+        recomp_guest_store(address, m, sizeof m);
+    }
+}
+
+void recomp_actor_pose_place(float right, float forward, float heading, float turn)
+{
+    const uint32_t actor = pose.actor;
+    if (!active(actor)) return;
+    /* Along the ground, relative to the camera (free_camera.c): its level
+       forward is (sin, cos) of its heading, its right (-cos, sin). */
+    const float c = cosf(heading), s = sinf(heading);
+    placed[actor].offset[0] += right * -c + forward * s;
+    placed[actor].offset[1] += right * s + forward * c;
+    placed[actor].turn = remainderf(placed[actor].turn + turn, 6.28318531f);
+    placed[actor].set = true;
+    placement_dirty = true;
+}
+
+void recomp_actor_pose_place_reset(bool all)
+{
+    for (uint32_t actor = 0u; actor < ACTOR_COUNT; ++actor)
+        if (all || actor == pose.actor) {
+            memset(&placed[actor], 0, sizeof placed[actor]);
+            held_pose[actor] = -1;
+        }
+    placement_dirty = true;
+}
+
+/* A held pose replaces a just-built skeleton, around her hips as built. */
+static void hold_bones(uint32_t actor)
+{
+    const int slot = held_pose[actor];
+    if (slot < 0 || !library[slot].used) return;
+    if (library[slot].type != *recomp_memory(root_of(actor) + 1u, 1u)) return;
+    float bones[RECOMP_POSE_BONES][16];
+    recomp_guest_load(bones, bone_of(actor, 0u), sizeof bones);
+    recomp_pose_put_back(&library[slot], bones[0], bones);
+    recomp_guest_store(bone_of(actor, 0u), bones, sizeof bones);
+}
+
+bool recomp_actor_pose_keep_pose(unsigned slot)
+{
+    const uint32_t actor = pose.actor;
+    if (slot >= RECOMP_POSE_SLOTS || !active(actor)) return false;
+    float bones[RECOMP_POSE_BONES][16];
+    recomp_guest_load(bones, bone_of(actor, 0u), sizeof bones);
+    RecompPoseSlot kept;
+    if (!recomp_pose_keep(bones, *recomp_memory(root_of(actor) + 1u, 1u), &kept)) return false;
+    library[slot] = kept;
+    return true;
+}
+
+void recomp_actor_pose_hold_pose(unsigned slot, bool hold)
+{
+    const uint32_t actor = pose.actor;
+    if (actor >= ACTOR_COUNT) return;
+    held_pose[actor] = hold && slot < RECOMP_POSE_SLOTS ? (int)slot : -1;
+    placement_dirty = true;
+}
+
+int recomp_actor_pose_held_pose(void)
+{
+    return pose.actor < ACTOR_COUNT ? held_pose[pose.actor] : -1;
+}
+
+const RecompPoseSlot *recomp_actor_pose_library(void)
+{
+    return library;
+}
+
+void recomp_actor_pose_set_library(const RecompPoseSlot from[RECOMP_POSE_SLOTS])
+{
+    memcpy(library, from, sizeof library);
+}
+
+unsigned recomp_actor_pose_chosen_type(void)
+{
+    return active(pose.actor) ? *recomp_memory(root_of(pose.actor) + 1u, 1u) : 0u;
+}
+
+/* Joints are drawn with banks the game derives from the bones only as the
+   scene runs (0x000AE350, then 0x000AE3F0, which writes each bone's inverse
+   at 0x004D72F0 + n * 0x800 through the scratch matrix at 0x00A24190): bones
+   put back without them pull her limbs apart at the joints. */
+static void derive_joint_banks(uint32_t mask)
+{
+    const RecompRegisters registers = recomp_runtime.registers;
+    RecompFpuContext fpu;
+    recomp_fpu_context_save(&fpu);
+    uint8_t scratch[64];
+    recomp_guest_load(scratch, 0x00A24190u, sizeof scratch);
+    for (uint32_t actor = 0u; actor < ACTOR_COUNT; ++actor) {
+        if ((mask & (1u << actor)) == 0u) continue;
+        recomp_runtime.registers.esp = registers.esp - 4u;
+        *recomp_memory_u32(recomp_runtime.registers.esp) = 0u;
+        recomp_runtime.registers.edx = actor;
+        sub_000AE350();
+        recomp_runtime.registers.esp = registers.esp - 4u;
+        *recomp_memory_u32(recomp_runtime.registers.esp) = 0u;
+        recomp_runtime.registers.eax = actor;
+        sub_000AE3F0();
+    }
+    recomp_guest_store(0x00A24190u, scratch, sizeof scratch);
+    recomp_runtime.registers = registers;
+    recomp_fpu_context_restore(&fpu);
+}
+
+unsigned recomp_actor_pose_history_step(int step)
+{
+    if (history.count == 0u) return 0u;
+    int back = (int)history.back - step;
+    if (back < 0) back = 0;
+    if (back > (int)history.count - 1) back = (int)history.count - 1;
+    history.back = (unsigned)back;
+    const unsigned index = (history.newest + HISTORY - history.back) % HISTORY;
+    uint32_t put_back = 0u;
+    for (uint32_t actor = 0u; actor < ACTOR_COUNT; ++actor) {
+        /* A frame from before the scene changed may hold another character
+           in this place (her type, at +1 of the root block): leave her. */
+        if (!active(actor) || history.roots[index][actor][1] != *recomp_memory(root_of(actor) + 1u, 1u)) continue;
+        recomp_guest_store(bone_of(actor, 0u), history.bones[index][actor], BONE_COUNT * BONE_SIZE);
+        recomp_guest_store(root_of(actor), history.roots[index][actor], ROOT_STRIDE);
+        put_back |= 1u << actor;
+    }
+    derive_joint_banks(put_back);
+    return history.back;
+}
+
+unsigned recomp_actor_pose_history_back(void)
+{
+    return history.back;
+}
+
 void recomp_actor_pose_frame(void)
 {
     if (!pose.holding) return;
@@ -359,6 +755,81 @@ void recomp_actor_pose_frame(void)
     recomp_guest_store(root_of(pose.actor) + ROOT_POSITION, pose.position, sizeof pose.position);
 }
 #else
+bool recomp_actor_pose_keep_pose(unsigned slot)
+{
+    (void)slot;
+    return false;
+}
+
+void recomp_actor_pose_hold_pose(unsigned slot, bool hold)
+{
+    (void)slot;
+    (void)hold;
+}
+
+int recomp_actor_pose_held_pose(void)
+{
+    return -1;
+}
+
+static RecompPoseSlot no_library[RECOMP_POSE_SLOTS];
+
+const RecompPoseSlot *recomp_actor_pose_library(void)
+{
+    return no_library;
+}
+
+void recomp_actor_pose_set_library(const RecompPoseSlot from[RECOMP_POSE_SLOTS])
+{
+    (void)from;
+}
+
+unsigned recomp_actor_pose_chosen_type(void)
+{
+    return 0u;
+}
+
+void recomp_actor_pose_place(float right, float forward, float heading, float turn)
+{
+    (void)right;
+    (void)forward;
+    (void)heading;
+    (void)turn;
+}
+
+void recomp_actor_pose_place_reset(bool all)
+{
+    (void)all;
+}
+
+void recomp_actor_pose_look_while_frozen(void)
+{
+}
+
+bool recomp_actor_pose_character_world(const float world[16])
+{
+    (void)world;
+    return false;
+}
+
+void recomp_actor_pose_set_look(bool on, bool eyes, const float eye[3])
+{
+    (void)on;
+    (void)eyes;
+    (void)eye;
+}
+
+unsigned recomp_actor_pose_history_step(int step)
+{
+    (void)step;
+    return 0u;
+}
+
+unsigned recomp_actor_pose_history_back(void)
+{
+    return 0u;
+}
+
 void recomp_actor_pose_next_actor(void)
 {
 }
@@ -390,6 +861,13 @@ void recomp_actor_pose_frame(void)
 
 bool recomp_actor_pose_focus(float point[3])
 {
+    (void)point;
+    return false;
+}
+
+bool recomp_actor_pose_hips(uint32_t actor, float point[3])
+{
+    (void)actor;
     (void)point;
     return false;
 }

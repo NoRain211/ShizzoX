@@ -110,9 +110,13 @@ enum {
     LIST_STATE_E = 0x005C5896u,
     SCENE = 0x005DECE0u,
     SCENE_MATCH = 0,
+    SCENE_ATTRACT = 2,
     RESULTS_CHOICE = 0x005D8978u,
     RESULTS_QUIT = 3,
     MATCH_OVER = 0x004D6FC8u,
+    /* The rally's update, and whether each team has won the point. */
+    RALLY_UPDATE = 0x0009A450u,
+    POINT_WON = 0x004D9500u,
     SETTLE_FRAMES = 240,
     MENU_SCREEN = 0x009D9D80u,
     SCREEN_EXHIBITION_SETUP = 2,
@@ -147,6 +151,7 @@ static const char QUIT_LABEL[] = "QUIT";
 
 void sub_000F3B30(void);
 void sub_000F3E40(void);
+void sub_0009A450(void);
 
 static int enabled = -1;
 static uint32_t label, quit_label;
@@ -212,6 +217,15 @@ static void hide_ball(bool hide)
     } else {
         recomp_d3d_draw_set_hidden_buffers(0u, 0u);
     }
+}
+
+/* The free camera's settings can hide the ball in any match, not only the
+   model viewer's (recomp_viewer_request_ball_hidden). */
+static bool ball_requested, ball_hidden_for_request;
+
+void recomp_viewer_request_ball_hidden(bool hide)
+{
+    ball_requested = hide;
 }
 
 static bool choosing_court(void)
@@ -434,6 +448,14 @@ static void viewer_tick(uint32_t frame)
     if (panel) recomp_overlay_publish(&text);
     else recomp_free_camera_overlay(session == VIEWER_VIEWING);
     if (session == VIEWER_IDLE) restore_courts();
+    if (session != VIEWER_VIEWING) {
+        /* A match, or the attract demo's (scene 2), which plays one too. */
+        const uint8_t scene = *recomp_memory(SCENE, 1u);
+        const bool hide = ball_requested && recomp_free_camera_active() &&
+            (scene == SCENE_MATCH || scene == SCENE_ATTRACT);
+        if (hide != ball_hidden_for_request) hide_ball(hide);
+        ball_hidden_for_request = hide;
+    }
     mask_character_select();
     bool in_match = *recomp_memory(SCENE, 1u) == SCENE_MATCH;
     switch (session) {
@@ -542,9 +564,26 @@ static void choose_time(RecompInputGamepad *gamepad)
     apply_time();
 }
 
+/* The match runs one state at a time from the table at 0x317640, three
+   handlers a state: the opening is state 1, the serve 2 and the rally 3. The
+   rally's update waits for a team to win the point, adds it to the score and
+   asks for state 4. That goes on to the next serve, which moves her to
+   another place on the court, or, once a team has won, to the results (7),
+   which take every player out of the scene. While the viewer is up no point
+   is won, so the rally goes on and she stays. */
+static void rally_update(void)
+{
+    if (session == VIEWER_VIEWING) {
+        *recomp_memory(POINT_WON, 1u) = 0u;
+        *recomp_memory(POINT_WON + 1u, 1u) = 0u;
+    }
+    sub_0009A450();
+}
+
 RecompFunction recomp_viewer_menu_lookup_manual(uint32_t guest_address)
 {
     switch (guest_address) {
+    case RALLY_UPDATE: return rally_update;
     case MAIN_MENU_SETUP: return main_menu_setup;
     case MAIN_MENU_UPDATE: return main_menu_update;
     default: return NULL;
@@ -573,5 +612,10 @@ void recomp_viewer_install(void)
 void recomp_viewer_input(RecompInputGamepad *gamepad)
 {
     (void)gamepad;
+}
+
+void recomp_viewer_request_ball_hidden(bool hide)
+{
+    (void)hide;
 }
 #endif

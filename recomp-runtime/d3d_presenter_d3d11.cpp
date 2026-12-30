@@ -3,6 +3,7 @@
 #include "d3d_draw_shader.h"
 #include "d3d_vblank.h"
 #include "d3d_vertex_program.h"
+#include "camera_effects.h"
 #include "input_text.h"
 #include "overlay_d3d11.h"
 #include "screenshot.h"
@@ -41,6 +42,7 @@
 
 #include "d3d_sun_shadow.h"
 #include "d3d_gbuffer.h"
+#include "d3d_presenter_d3d11_camera.h"
 #include "d3d_dlss.h"
 #include "d3d_fsr.h"
 #include "d3d_motion.h"
@@ -63,7 +65,9 @@ constexpr wchar_t kWindowTitle[] = L"DOAXBV Recomp";
 constexpr size_t kJitterConstant = 140u + 192u * 4u + 336u + 76u + 16u;
 constexpr size_t kPreviousWvpConstant = kJitterConstant + 4u;
 constexpr size_t kMotionFlagsConstant = kPreviousWvpConstant + 64u;
-constexpr size_t kDrawConstantFloats = kMotionFlagsConstant + 4u;
+// camera_flags: the free camera's character mask and time of day's tint.
+constexpr size_t kCameraFlagsConstant = kMotionFlagsConstant + 4u;
+constexpr size_t kDrawConstantFloats = kCameraFlagsConstant + 4u;
 
 // Set before any draw pipeline compiles: every pipeline then carries object motion.
 bool object_motion_shaders = false;
@@ -255,6 +259,9 @@ struct RecompD3dPresenter {
     RecompOverlayQuad overlay_screen[RECOMP_OVERLAY_MAX_QUADS]{}; // the presenter's copy of the menu's screen
     SunShadow sun;
     GBuffer gbuffer;
+    // The free camera's effects (d3d_presenter_d3d11_camera.h).
+    D3d11CameraEffects effects;
+    D3d11BigShot big_shot;
     DWORD owner_thread = 0;
     HINSTANCE instance = nullptr;
     bool owns_window_class = false;
@@ -656,6 +663,8 @@ void releaseGraphics(RecompD3dPresenter *presenter)
     sunRelease(presenter->sun);
     presenter->sun.enabled = sun_enabled;
     presenter->gbuffer.release();
+    presenter->effects.release();
+    presenter->effects.failed = false;
     for (auto &timer : presenter->gpu_timers) {
         releaseCom(timer.disjoint);
         releaseCom(timer.begin);
@@ -1825,6 +1834,10 @@ RecompD3dPresenterError bindTarget(
         (!presenter->dlss_active || presenter->scene_phase)) {
         ID3D11RenderTargetView *targets[] = {color_view, d3d_motion_object_target(presenter->motion)};
         presenter->context->OMSetRenderTargets(2u, targets, depth_view);
+    } else if (presenter->effects.depthTarget() != nullptr && !presenter->sun.casting && !target.offscreen &&
+               depth_view == presenter->depth_view) {
+        ID3D11RenderTargetView *targets[] = {color_view, presenter->effects.depthTarget()};
+        presenter->context->OMSetRenderTargets(2u, targets, depth_view);
     } else {
         presenter->context->OMSetRenderTargets(1u, &color_view, depth_view);
     }
@@ -1859,6 +1872,8 @@ RecompD3dPresenterError submitClear(
         const float zero[4]{};
         presenter->context->ClearRenderTargetView(presenter->gbuffer.target, zero);
     }
+    if (!clear.target.offscreen && clear.clear_depth && depth_view == presenter->depth_view)
+        presenter->effects.clearDepth(presenter->context);
     constexpr float byte_to_float = 1.0f / 255.0f;
     const float color[] = {
         static_cast<float>((clear.color >> 16u) & 0xffu) * byte_to_float,
@@ -2111,7 +2126,9 @@ bool drawShaderSource(
         compiled_source.insert(0, "#define EXPLICIT_COVERAGE 1\n");
     }
     if (gbuffer) gbufferShaderSource(compiled_source, layout, pipeline.program_count != 0);
-    else if (object_motion_shaders) d3d_motion_shader_source(compiled_source);
+    else if (g_d3d11_camera_depth) {
+        if (!cameraDepthShaderSource(compiled_source)) return false;
+    } else if (object_motion_shaders) d3d_motion_shader_source(compiled_source);
     return true;
 }
 
@@ -2830,7 +2847,12 @@ void copyGuestBuffer(RecompD3dPresenter *presenter, ID3D11Resource *target)
 bool createBufferCopy(RecompD3dPresenter *presenter,
     ID3D11Texture2D *&copy, ID3D11ShaderResourceView *&sample, bool mips = false)
 {
-    if (copy != nullptr) return true;
+    if (copy != nullptr) {
+        // A copy from before the main targets changed size is made again.
+        if (textureIs(copy, mainWidth(presenter), mainHeight(presenter))) return true;
+        releaseCom(sample);
+        releaseCom(copy);
+    }
     D3D11_TEXTURE2D_DESC texture_desc{};
     texture_desc.Width = mainWidth(presenter);
     texture_desc.Height = mainHeight(presenter);
@@ -3181,7 +3203,7 @@ ID3D11BlendState *lookupBlendState(
 
     D3D11_BLEND_DESC desc{};
     desc.AlphaToCoverageEnable = alpha_to_coverage;
-    const bool second_target = presenter->gbuffer.enabled || object_motion_shaders;
+    const bool second_target = presenter->gbuffer.enabled || object_motion_shaders || g_d3d11_camera_depth;
     desc.IndependentBlendEnable = second_target;
     D3D11_RENDER_TARGET_BLEND_DESC &target = desc.RenderTarget[0];
     target.BlendEnable = blend.blend_enable ? TRUE : FALSE;
@@ -3192,8 +3214,11 @@ ID3D11BlendState *lookupBlendState(
     target.DestBlendAlpha = hostBlendFactor(blend.dst_factor, true);
     target.BlendOpAlpha = hostBlendOp(blend.op);
     target.RenderTargetWriteMask = blend.color_write_mask;
-    // normal_write: this draw writes SV_Target1 (G-buffer normals or object motion).
-    if (second_target) {
+    /* normal_write: this draw writes SV_Target1 (G-buffer normals, object
+       motion or the free camera's view depth). */
+    if (g_d3d11_camera_depth) {
+        desc.RenderTarget[1] = cameraDepthBlend(blend, normal_write);
+    } else if (second_target) {
         desc.RenderTarget[1] = target;
         desc.RenderTarget[1].BlendEnable = FALSE;
         desc.RenderTarget[1].RenderTargetWriteMask = normal_write ? D3D11_COLOR_WRITE_ENABLE_ALL : 0;
@@ -3529,6 +3554,8 @@ RecompD3dPresenterError submitDraw(
        draw actually consumed, and only the latter can explain the frame. */
     if (!presenter->sun.casting) recompD3dPresenterCountDrawTexture(draw, texture_view != nullptr);
     float draw_constants[kDrawConstantFloats]{};
+    float lit_tint[3], fog_tint[3];
+    presenter->effects.drawConstants(draw, layout.pretransformed, draw_constants + kCameraFlagsConstant, lit_tint, fog_tint);
     std::memcpy(draw_constants, draw.transform, sizeof draw.transform);
     std::memcpy(draw_constants + 16, draw.blend_transforms, sizeof draw.blend_transforms);
     if (layout.pretransformed || draw.program_count) {
@@ -3580,6 +3607,9 @@ RecompD3dPresenterError submitDraw(
         std::memcpy(constants+68, light.material_diffuse, sizeof light.material_diffuse);
         std::memcpy(constants+72, light.directions, sizeof light.directions);
         std::memcpy(constants+104, light.colors, sizeof light.colors);
+        // Time of day tints lit scenery's lights.
+        for (uint32_t i = 0; i < 8u; ++i)
+            for (unsigned c = 0; c < 3u; ++c) constants[104 + i * 4 + c] *= lit_tint[c];
         constants[136]=1;
         constants[137]=light.normalize ? 1.0f:0.0f;
         constants[138]=static_cast<float>(light.count);
@@ -3601,7 +3631,7 @@ RecompD3dPresenterError submitDraw(
         }();
         float *fog = draw_constants + 140 + 192 * 4 + 336;
         for (unsigned c = 0; c < 3; ++c)
-            fog[c] = ((draw.fog.color >> (16 - 8*c)) & 255u) / 255.0f;
+            fog[c] = ((draw.fog.color >> (16 - 8*c)) & 255u) / 255.0f * fog_tint[c];
         fog[4] = draw.fog.start;
         fog[5] = draw.fog.end;
         fog[6] = draw.fog.density;
@@ -3766,11 +3796,14 @@ RecompD3dPresenterError submitDraw(
             ((color >> 8u) & 255u) / 255.0f,
             (color & 255u) / 255.0f,
             ((color >> 24u) & 255u) / 255.0f};
-        const bool normal_write = presenter->gbuffer.enabled && !presenter->sun.casting &&
+        const bool normal_write = presenter->gbuffer.enabled ? !presenter->sun.casting &&
             !draw.target.offscreen && depth_view == presenter->depth_view && !draw.program_count &&
             !layout.pretransformed && layout.normal_offset != RECOMP_D3D_FVF_ABSENT &&
             draw.directional.enabled && draw.depth.depth_test_enable && draw.depth.depth_write_enable &&
-            draw.blend.color_write_mask != 0;
+            draw.blend.color_write_mask != 0
+            // The camera's view depth follows the depth buffer: draws that write depth.
+            : g_d3d11_camera_depth && !presenter->sun.casting && !draw.target.offscreen &&
+              depth_view == presenter->depth_view && draw.depth.depth_write_enable && draw.blend.color_write_mask != 0;
         ID3D11BlendState *blend_state = lookupBlendState(presenter, draw.blend, alpha_to_coverage, normal_write || object_write);
         if (blend_state == nullptr) {
             return RECOMP_D3D_PRESENTER_HOST_FAILURE;
@@ -4403,6 +4436,8 @@ void runSmaa(RecompD3dPresenter *presenter, ID3D11ShaderResourceView *color,
     }
 }
 
+#include "d3d_presenter_d3d11_big_shot.h"
+
 bool renderOutput(RecompD3dPresenter *presenter, ID3D11RenderTargetView *output)
 {
     if (output == nullptr) return false;
@@ -4412,7 +4447,13 @@ bool renderOutput(RecompD3dPresenter *presenter, ID3D11RenderTargetView *output)
         std::fprintf(stderr, "recomp d3d presenter: smaa unavailable\n");
         presenter->smaa = false;
     }
+    // The free camera's picture, when it made one, stands in for the guest's.
+    ID3D11ShaderResourceView *camera_picture = presenter->effects.ownPicture();
     if (!presenter->gamma_enabled && !presenter->smaa) {
+        if (camera_picture != nullptr) {
+            presenter->effects.show(context, output);
+            return true;
+        }
         ID3D11Resource *target = nullptr;
         output->GetResource(&target);
         copyGuestBuffer(presenter, target);
@@ -4424,7 +4465,8 @@ bool renderOutput(RecompD3dPresenter *presenter, ID3D11RenderTargetView *output)
     desc.linear = true;
     desc.width = presenter->config.width;
     desc.height = presenter->config.height;
-    ID3D11ShaderResourceView *source = lookupBackBufferTexture(presenter, desc);
+    ID3D11ShaderResourceView *source = camera_picture != nullptr ? camera_picture
+        : lookupBackBufferTexture(presenter, desc);
     if (source == nullptr) return false;
     if (presenter->smaa) {
         runSmaa(presenter, source,
@@ -4692,6 +4734,13 @@ RecompD3dPresenterError submitPresent(
         presenter->gbuffer.debug_view = (presenter->gbuffer.debug_view + cycles - presenter->gbuffer.cycles_seen) % 3u;
         presenter->gbuffer.cycles_seen = cycles;
     }
+    presentCamera(presenter, present);
+    // A big screenshot's frame is saved, not shown (the window cannot take
+    // it), and the main targets go back to their size.
+    if (presenter->big_shot.active) {
+        finishBigShot(presenter);
+        return RECOMP_D3D_PRESENTER_OK;
+    }
     if (presenter->gbuffer.enabled && presenter->gbuffer.debug_view) {
         presenter->gbuffer.show(presenter->context, output);
     } else if (!renderOutput(presenter, output)) {
@@ -4700,12 +4749,13 @@ RecompD3dPresenterError submitPresent(
     copyFrontBuffer(presenter);
     drawMotionDebug(presenter, output);  // after the copy the game reads back
     endMotionFrame(presenter);
+    if (!showsCameraFrame(presenter)) return RECOMP_D3D_PRESENTER_OK;
     if (presenter->vrr_target_view != nullptr && window_ready) scaleOutput(presenter);
     // A held frame updates the front buffer the game reads back, but the
     // window keeps the last picture presented.
     if (present.hold || !window_ready) return RECOMP_D3D_PRESENTER_OK;
     {
-        if (recomp_screenshot_take_request()) saveScreenshot(presenter);
+        takeShots(presenter);
         // The runtime's overlay text goes on the window's back buffer, after
         // the front buffer the game reads back has been copied.
         RecompOverlayText overlay;
@@ -4975,6 +5025,7 @@ RecompD3dPresenterError d3d11_backend_create(
     }
     created->sun.enabled = sunShadowRequested();
     created->gbuffer.enabled = gbufferRequested();
+    g_d3d11_camera_depth = cameraDepthRequested() && !created->gbuffer.enabled && !created->motion_requested;
     if (created->gbuffer.enabled) {
         const char *view = std::getenv("RECOMP_D3D_GBUFFER_VIEW");
         if (view && std::strcmp(view, "normal") == 0) created->gbuffer.debug_view = 1;
@@ -5425,13 +5476,21 @@ RecompD3dPresenterError d3d11_backend_submit(
         if (presenter->sun.enabled && command->data.clear.clear_depth &&
             !command->data.clear.target.offscreen && !command->data.clear.target.no_depth)
             ++presenter->sun.epoch;
-        return submitClear(presenter, command->data.clear);
+    {
+        // A backdrop's frame starts from its colour.
+        RecompD3dPresenterClearCommand clear = command->data.clear;
+        presenter->effects.clearFor(clear);
+        return submitClear(presenter, clear);
+    }
     case RECOMP_D3D_PRESENTER_COMMAND_PRESENT:
         presenter->sun.valid = false;
         presenter->sun.triangles = presenter->sun.epoch = 0;
         return submitPresent(presenter, command->data.present);
     case RECOMP_D3D_PRESENTER_COMMAND_DRAW: {
         const RecompD3dPresenterDrawCommand &draw = command->data.draw;
+        // A backdrop's frame draws only the characters.
+        if (presenter->effects.leaveOut(draw)) return RECOMP_D3D_PRESENTER_OK;
+        presenter->effects.observe(draw);
         // The first screen-space draw on the main target ends the 3D scene.
         RecompD3dVertexLayout layout{};
         const bool interface_draw = !draw.target.offscreen &&

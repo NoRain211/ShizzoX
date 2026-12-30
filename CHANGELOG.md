@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Sun shadows on macOS and Linux.** The **Sun shadows** launcher option
+  (`RECOMP_D3D_SUN_SHADOW=1`) now works on the Metal and Vulkan presenter as
+  well. It uses the same selection, casters, receivers and overlay rules as
+  Direct3D 11, but builds the map at present from that frame's casters, so
+  shadows trail their casters by one frame. See `docs/sun-shadow.md`.
+- **Camera settings for the free camera.** Tab, or Back on a controller,
+  opens a list while flying: depth of field that focuses on the girl nearest
+  the middle of the picture (or the centre, or a set distance) with a real
+  f-number, field of view, roll, colour filters, vignette, film grain and
+  letterbox bars. The effects show on the window and in screenshots. The list can also orbit round the girl in focus
+  (by hand or as a turntable), track a girl (aim at her, or follow her),
+  hide the ball or the other girls, and take
+  screenshots at up to four times the frame's size, drawn at that size in
+  one frame. A Time
+  of day row relights the girls and the scene's lights, moves the sun the
+  shadows follow and tints the baked stage and sky for any hour from 06:00
+  to 22:00 (`docs/time-of-day.md`). It also turns and dims or brightens
+  the key light, sets exposure, contrast and saturation, adds bloom and sun
+  glare, shows a composition grid, saves four camera spots (keys 1 to 4,
+  Shift saves), and takes screenshots with a transparent background (only
+  the girls) and a depth picture, or shows the girls live over a studio
+  backdrop (black, grey, white, green or blue screen). Camera paths play a smooth move through up
+  to 16 saved views, each keeping its look (time of day, exposure, focus,
+  roll and more blend along the way), and can record it, with the game's
+  sound, to an MP4 with ffmpeg. Smooth slow
+  motion (1/2 to 1/8, blended between game frames, so videos are smooth
+  too), motion blur (4 to 16 pictures a frame) and stepping the girls' poses back and forth through the last
+  600 frames help find the moment, and eye contact turns the girls' heads
+  (and eyes) toward the camera through the game's own look-at, paused or
+  not. The girls' eyes (open, closed, a wink) and mouths (a smile, open,
+  and more) can be held, a girl can be moved and turned for a picture, and
+  a rim light and a fill light light the girls, each girl can have her own
+  face, poses can be kept in a library and held on a girl, a hand-held
+  sway can be added, and ambient occlusion darkens creases and contact. The settings come in pages
+  and, with the camera spots and path, are kept between runs. See
+  `docs/free-camera.md`.
+
 ## 0.8.1 Beta — 2026-11-28
 
 0.8.1 adds display, frame-rate, FSR and DLSS options to the Direct3D 11

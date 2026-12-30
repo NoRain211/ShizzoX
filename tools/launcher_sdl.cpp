@@ -5,8 +5,8 @@
 // the player's ISO and runs build_game.sh. Play saves private/launcher.json,
 // which run_game.sh applies, and exits 0; closing exits 1.
 //
-// The Direct3D 11 options (SMAA, VRR, sun shadows, per-pixel lighting, smooth
-// normals, RTGI, texture packs) and the music folder (Media Foundation) are
+// The Direct3D 11 options (SMAA, VRR, per-pixel lighting, smooth normals,
+// RTGI, texture packs) and the music folder (Media Foundation) are
 // Windows-only, so they are left out; their saved values are kept untouched.
 // Gamepad, keyboard, mouse and touch all work, so it runs in Steam Game Mode.
 #include <SDL3/SDL.h>
@@ -304,7 +304,7 @@ SDL_Texture *loadArt(SDL_Renderer *renderer, const fs::path &path)
 }
 
 // --- Pages and their controls ----------------------------------------------
-enum Id { RESOLUTION, MSAA, FOG, VOLUME, SHUFFLE, UNLOCK, DEMO_CUT, FREE_CAMERA, IDLE, ISO, BROWSE, START_BUILD, PLAY, UPDATE, MUSIC };
+enum Id { RESOLUTION, MSAA, FOG, SUN_SHADOWS, VOLUME, SHUFFLE, UNLOCK, DEMO_CUT, FREE_CAMERA, IDLE, ISO, BROWSE, START_BUILD, PLAY, UPDATE, MUSIC };
 enum class Kind { Choice, Toggle, Button };
 
 struct Control {
@@ -378,6 +378,7 @@ struct Launcher {
             std::end(kHeights), height) - std::begin(kHeights)) - 1);
         choice[MSAA] = indexOf(kSamples, json.number("msaa", 1), 0);
         choice[FOG] = json.flag("fog", true);
+        choice[SUN_SHADOWS] = json.flag("sun_shadows", false);
         choice[VOLUME] = indexOf(kVolumes, json.number("volume", 100), 0);
         choice[SHUFFLE] = json.flag("shuffle", false);
         choice[UNLOCK] = json.flag("unlock_swimsuits", false);
@@ -394,6 +395,7 @@ struct Launcher {
         json.set("height", std::to_string(kHeights[choice[RESOLUTION]]));
         json.set("msaa", std::to_string(kSamples[choice[MSAA]]));
         json.set("fog", flag(choice[FOG]));
+        json.set("sun_shadows", flag(choice[SUN_SHADOWS]));
         json.set("volume", std::to_string(kVolumes[choice[VOLUME]]));
         json.set("shuffle", flag(choice[SHUFFLE]));
         json.set("unlock_swimsuits", flag(choice[UNLOCK]));
@@ -469,6 +471,7 @@ struct Launcher {
             add(RESOLUTION, Kind::Choice, "Resolution", row(0));
             add(MSAA, Kind::Choice, "MSAA", row(1));
             add(FOG, Kind::Toggle, "Fog", row(2));
+            add(SUN_SHADOWS, Kind::Toggle, "Sun shadows", row(3));
             break;
         case AUDIO:
             add(VOLUME, Kind::Choice, "Volume", row(0));
@@ -865,10 +868,10 @@ struct Launcher {
             break;
         }
         case GRAPHICS:
-            note(kFirstRow + 3 * kRowGap + 6, "Resolution sets the render height; above");
-            note(kFirstRow + 3 * kRowGap + 18, "480p the game fills the screen.");
-            note(kFirstRow + 3 * kRowGap + 38, "SMAA, RTGI, sun shadows and texture packs", {150, 200, 210});
-            note(kFirstRow + 3 * kRowGap + 50, "need Direct3D 11 on Windows.", {150, 200, 210});
+            note(kFirstRow + 4 * kRowGap + 6, "Resolution sets the render height; above");
+            note(kFirstRow + 4 * kRowGap + 18, "480p the game fills the screen.");
+            note(kFirstRow + 4 * kRowGap + 38, "SMAA, RTGI and texture packs", {150, 200, 210});
+            note(kFirstRow + 4 * kRowGap + 50, "need Direct3D 11 on Windows.", {150, 200, 210});
             break;
         case AUDIO:
             note(kFirstRow + 3 * kRowGap + 6, "Shuffle plays Radio Station songs in a");

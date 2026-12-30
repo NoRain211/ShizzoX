@@ -64,6 +64,9 @@ typedef struct RecompD3dPresenterPresentCommand {
     /* The frame's work still runs, but the window keeps the last picture
        presented (recomp_d3d_frame_adapter_hold_present). */
     bool hold;
+    /* Motion blur: picture blur_index of blur_count, averaged into one frame
+       shown on the last; blur_count 0 or 1 is a frame of its own. */
+    uint32_t blur_index, blur_count;
 } RecompD3dPresenterPresentCommand;
 
 /* Directional and point lighting for the material-source path. */
@@ -122,6 +125,8 @@ typedef struct RecompD3dPresenterDrawCommand {
     /* Additional world-view-projection matrices for 1..3 explicit weights. */
     float blend_transforms[3][16];
     uint32_t blend_weight_count;
+    /* A piece of a character (recomp_actor_pose_character_world). */
+    bool character;
     /* Scene camera inputs: WORLD0..WORLD[blend_weight_count] and VIEW * PROJECTION. */
     float world[4][16];
     float view_projection[16];

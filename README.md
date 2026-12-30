@@ -64,9 +64,9 @@ and morph blend have been rewritten.
 | Custom soundtracks (MP3, WAV, FLAC from `UserMusic`) | Added in 0.5.0 |
 | Radio Station shuffle (launcher checkbox) | Added in 0.5.3 |
 | Title screen idle behavior: attract sequence without the movies, or CPU Exhibition matches (launcher choice) | Opt-in; see [`docs/title-idle.md`](docs/title-idle.md) |
-| Free camera, pause anywhere, screenshots, and a MODEL VIEWER main-menu mode: pick a girl, court and time of day, change her animation and swimsuit live (launcher checkbox) | Opt-in; see [`docs/free-camera.md`](docs/free-camera.md) and [`docs/model-viewer.md`](docs/model-viewer.md) |
+| Free camera, pause anywhere, screenshots, and a MODEL VIEWER main-menu mode: pick a girl, court and time of day, change her animation and swimsuit live, plus depth of field, time of day, roll, filters and letterbox on macOS and Linux (launcher checkbox) | Opt-in; see [`docs/free-camera.md`](docs/free-camera.md) and [`docs/model-viewer.md`](docs/model-viewer.md) |
 | Unlock swimsuits: every swimsuit a girl can wear, in Exhibition (launcher option) | Opt-in; see [`docs/swimsuit-unlock.md`](docs/swimsuit-unlock.md) |
-| Sun shadows, per-pixel lighting and smooth normals (Direct3D 11) | Opt-in in 0.6.0; see [`docs/sun-shadow.md`](docs/sun-shadow.md) |
+| Sun shadows (all platforms); per-pixel lighting and smooth normals (Direct3D 11) | Opt-in in 0.6.0; see [`docs/sun-shadow.md`](docs/sun-shadow.md) |
 | Whole-game high frame rate (`RECOMP_GAME_HZ`, Windows) | Experimental in 0.6.0; slight streaking at 120 Hz |
 | Launcher that builds the game, works with a controller, and `DOAXBV.exe` | Added in 0.6.0; controller checked with a virtual gamepad only |
 | Vulkan renderer on Windows (launcher choice) and fog on macOS and Linux | Added in 0.7.0; Direct3D 11 stays the default on Windows |

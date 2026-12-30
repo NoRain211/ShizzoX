@@ -5,6 +5,8 @@
 #include <objbase.h>
 #include <xaudio2.h>
 
+#include "audio_capture_xaudio2.h"
+
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -209,6 +211,7 @@ extern "C" void recomp_audio_output_initialize(void)
         disableOutput("MasterSetVolume", error);
         return;
     }
+    recomp_audio_capture_attach(master);
     std::fprintf(stderr,
         "[audio-output] initialized backend=xaudio2_9 master_gain=%.6f\n", gain);
 }

@@ -28,6 +28,9 @@ static inline bool recomp_screenshot_key(bool f12, bool shift, bool texture_keys
    game side asks for one; a presenter, on whatever thread, takes the request
    when it presents and saves the frame it rendered. */
 void recomp_screenshot_request(void);
+/* The frame as it is drawn, past the free camera's bigger sizes: a presenter
+   that cannot draw a big screenshot saves this one instead. */
+void recomp_screenshot_request_frame(void);
 bool recomp_screenshot_take_request(void);
 
 /* Once a frame: when RECOMP_SCREENSHOT_TRIGGER names a file that exists,
@@ -47,6 +50,13 @@ bool recomp_screenshot_path(char *path, size_t size);
 
 /* Saves a frame to a new path and reports where; presenters call it after
    taking a request. */
+/* Saves a frame with its alpha, and beside it, when `depth` is not NULL, a
+   grey picture of the same size and pitch named like it with "-depth". */
+void recomp_screenshot_save_layers(const uint8_t *bgra, uint32_t width, uint32_t height,
+    uint32_t pitch, const uint8_t *depth);
+/* A handler that may take a request for itself (the free camera's big
+   screenshots): when it returns true the request is not passed on. */
+void recomp_screenshot_set_interceptor(bool (*interceptor)(void));
 void recomp_screenshot_save(const uint8_t *bgra, uint32_t width,
     uint32_t height, uint32_t pitch);
 
