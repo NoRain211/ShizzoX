@@ -5,6 +5,7 @@
 #include "game_actor.h"
 #include "game_secondary.h"
 #include "game_scheduler.h"
+#include "fiber_adapter.h"
 #include "xapi_time_adapter.h"
 #include <stdio.h>
 
@@ -523,4 +524,65 @@ RecompFunction recomp_game_scene_lookup_manual(uint32_t address)
     case 0x000c1680u: return location_fiber;
     default: return NULL;
     }
+}
+
+/* The island map's enter hook (0x000CF810) shows the map world (0x004D56CC)
+   first, then waits for menu pictures to load (0x000EF000 and 0x000E0650 yield
+   once per frame), and only then gives the map camera back its map mode
+   (0x000CFFED). Coming from the pool, whose camera follows the girl, the map
+   was drawn through the pool's camera for the length of that wait, and the
+   crossfade that follows copied the wrong picture (#55). */
+enum {
+    MENU_FIBER = 1u,
+    MAP_SCREEN = 1u,
+    POOL_SCREEN = 5u,
+    MAP_CAMERA_MODE = 1u,
+    WORLD_SHOWN = 0x004d56ccu,
+    ISLAND_SCREENS = 0x002a8148u,
+    SWITCH_TO_FIBER = 0x0018305au,
+};
+
+/* True inside the enter hook, before it has asked for the map camera. */
+static bool map_waits_for_camera(void)
+{
+    /* Only the menu fiber's own yield, back to the scheduler's fiber. */
+    if (*recomp_memory_u32(0x005f2e5cu) != MENU_FIBER ||
+        *recomp_memory_u32(recomp_runtime.registers.esp + 4u) != *recomp_memory_u32(0x005f2e58u)) {
+        return false;
+    }
+    /* The title menu numbers its own screens. Then the current and previous
+       screen; the step and its age stay zero until the enter hook
+       returns (0x000F29F9..0x000F2A2C). */
+    if (*recomp_memory_u32(0x009d9db0u) != ISLAND_SCREENS ||
+        byte(0x009d9d80u) != MAP_SCREEN || byte(0x009d9d81u) != POOL_SCREEN ||
+        *recomp_memory_u32(0x009d9da0u) != 0 || *recomp_memory_u32(0x009d9da8u) != 0 ||
+        byte(WORLD_SHOWN) == 0) {
+        return false;
+    }
+    const uint32_t index = byte(0x004d56cdu);
+    if (index >= 5u) return false;
+    const uint32_t camera = 0x0041a800u + index * 0xae0u;
+    const uint8_t mode = byte(camera + (byte(camera + 0x421u) != 0 ? 0x420u : 0xaccu));
+    return mode != MAP_CAMERA_MODE;
+}
+
+/* The pool scene is still loaded and is drawn full screen whenever the map is
+   not shown, so it stays up for the wait and the crossfade starts from it. */
+void recomp_game_map_entry_yield(RecompFunction yield)
+{
+    const bool wait = map_waits_for_camera();
+    const uint8_t shown = wait ? byte(WORLD_SHOWN) : 0;
+    if (wait) set_byte(WORLD_SHOWN, 0);
+    yield();
+    if (wait) set_byte(WORLD_SHOWN, shown);
+}
+
+static void map_entry_yield(void)
+{
+    recomp_game_map_entry_yield(recomp_fiber_lookup_manual(SWITCH_TO_FIBER));
+}
+
+RecompFunction recomp_game_map_entry_lookup_manual(uint32_t address)
+{
+    return address == SWITCH_TO_FIBER ? map_entry_yield : NULL;
 }

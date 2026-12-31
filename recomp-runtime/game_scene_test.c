@@ -141,6 +141,82 @@ static void check_scenery_clock(void)
     recomp_game_scheduler_reset(60);
 }
 
+static uint8_t shown_while_waiting;
+
+static void wait_a_frame(void)
+{
+    shown_while_waiting = *recomp_memory(0x004d56ccu, 1);
+    recomp_runtime.registers.eax = 0x1234u;
+    return_void(1);
+}
+
+/* Yields once from the menu fiber and returns whether the map was drawn. */
+static bool map_shown_during_yield(void)
+{
+    const uint8_t before = *recomp_memory(0x004d56ccu, 1);
+    recomp_runtime.registers.esp = 0x010000e0u;
+    *recomp_memory_u32(0x010000e4u) = 0x00c0ffeeu;
+    recomp_game_map_entry_yield(wait_a_frame);
+    expect(*recomp_memory(0x004d56ccu, 1) == before, "the wait changed whether the map is shown");
+    expect(recomp_runtime.registers.esp == 0x010000e8u && recomp_runtime.registers.eax == 0x1234u,
+           "the map wait disturbed the yield's registers");
+    return shown_while_waiting != 0;
+}
+
+static void check_map_entry(void)
+{
+    static uint8_t cameras[0x5000];
+    static uint8_t world[4];
+    static uint8_t slot[8];
+    static uint8_t stack[256];
+    static uint8_t screen[0x40];
+    const RecompMemoryRegion regions[] = {
+        {0x0041a800u, sizeof cameras, cameras},
+        {0x004d56ccu, sizeof world, world},
+        {0x005f2e58u, sizeof slot, slot},
+        {0x009d9d80u, sizeof screen, screen},
+        {0x01000000u, sizeof stack, stack},
+    };
+    recomp_runtime_init(regions, 5, NULL, 0, NULL, 0);
+    expect(recomp_game_map_entry_lookup_manual(0x0018305au) != NULL &&
+           recomp_game_map_entry_lookup_manual(0x00183047u) == NULL, "map wait covers the wrong call");
+    *recomp_memory_u32(0x005f2e58u) = 0x00c0ffeeu;
+    *recomp_memory_u32(0x005f2e5cu) = 1;
+    screen[0] = 1;
+    screen[1] = 5;
+    *recomp_memory_u32(0x009d9db0u) = 0x002a8148u;
+    world[0] = 1;
+    cameras[0xacc] = 8;
+    expect(!map_shown_during_yield(), "the map was drawn through the pool camera");
+
+    cameras[0x421] = 1;
+    cameras[0x420] = 1;
+    expect(map_shown_during_yield(), "the map stayed hidden after its camera was asked for");
+    cameras[0x421] = 0;
+    cameras[0xacc] = 1;
+    expect(map_shown_during_yield(), "the map stayed hidden with its own camera");
+    cameras[0xacc] = 8;
+
+    screen[1] = 2;
+    expect(map_shown_during_yield(), "another screen's return to the map was changed");
+    screen[1] = 5;
+    screen[0x28] = 1;
+    expect(map_shown_during_yield(), "the map was hidden after its enter hook returned");
+    screen[0x28] = 0;
+    *recomp_memory_u32(0x009d9db0u) = 0x002a78b0u;
+    expect(map_shown_during_yield(), "a title menu screen was changed");
+    *recomp_memory_u32(0x009d9db0u) = 0x002a8148u;
+    *recomp_memory_u32(0x005f2e5cu) = 10;
+    expect(map_shown_during_yield(), "another fiber's yield hid the map");
+    *recomp_memory_u32(0x005f2e5cu) = 1;
+    *recomp_memory_u32(0x005f2e58u) = 0x00c0ff00u;
+    expect(map_shown_during_yield(), "the scheduler's switch into the menu fiber hid the map");
+    *recomp_memory_u32(0x005f2e58u) = 0x00c0ffeeu;
+    world[0] = 0;
+    expect(!map_shown_during_yield(), "a map not yet shown was shown");
+    recomp_runtime_init(NULL, 0, NULL, 0, NULL, 0);
+}
+
 int recomp_game_scene_test(void)
 {
     static uint8_t cameras[0x5000];
@@ -181,5 +257,6 @@ int recomp_game_scene_test(void)
            "world pass did not preserve stack, view, or scheduler slot");
     recomp_runtime_init(NULL, 0, NULL, 0, NULL, 0);
     check_scenery_clock();
+    check_map_entry();
     return passed;
 }

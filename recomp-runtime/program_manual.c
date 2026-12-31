@@ -450,6 +450,11 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
         function = recomp_game_scene_lookup_manual(guest_address);
     }
 
+    /* Ahead of the fiber adapter, which it calls for the switch itself. */
+    if (function == NULL) {
+        function = recomp_game_map_entry_lookup_manual(guest_address);
+    }
+
     /* Ahead of the animation lookups: the free camera chains to the probe's
        observer of the same camera build. */
     if (function == NULL) {
