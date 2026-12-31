@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "d3d_presenter.h"
 #include "d3d_draw_model.h"
+#include "screenshot.h"
 
 #include <SDL3/SDL.h>
 
@@ -8,14 +9,40 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <initializer_list>
+#include <string>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 // The presenter reads settings with std::getenv; an empty value removes one.
 #define setenv(name, value, overwrite) _putenv_s(name, value)
 #define unsetenv(name) _putenv_s(name, "")
 #endif
+
+// screenshot.c reads the folder as wide characters on Windows.
+static void setScreenshotDir(const std::filesystem::path &folder)
+{
+#ifdef _WIN32
+    _wputenv_s(L"RECOMP_SCREENSHOT_DIR", folder.c_str());
+#else
+    setenv("RECOMP_SCREENSHOT_DIR", folder.c_str(), 1);
+#endif
+}
+
+// The presenter falls back to fewer samples on a device without 4x.
+static bool deviceHasMsaa4()
+{
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return false;
+    SDL_GPUDevice *device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, false, nullptr);
+    const bool supported = device != nullptr &&
+        SDL_GPUTextureSupportsSampleCount(device, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, SDL_GPU_SAMPLECOUNT_4) &&
+        SDL_GPUTextureSupportsSampleCount(device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_SAMPLECOUNT_4);
+    SDL_DestroyGPUDevice(device);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    return supported;
+}
 
 static const RecompD3dPresenterConfig kTestConfig = {
     320u, 240u,
@@ -419,6 +446,143 @@ static bool testMsaa()
     return passed;
 }
 
+// A scene change clears a 512x512 target, copies the frame into it and shows it
+// while the next scene loads. Above 480p the picture must keep its detail; a
+// smaller copy, the depth-of-field source, must still lose it.
+static bool testHeldPicture(const char *msaa)
+{
+    namespace fs = std::filesystem;
+    const fs::path shots = fs::temp_directory_path() / ("recomp-held-picture-" + std::to_string(SDL_GetTicksNS()));
+    setScreenshotDir(shots);
+    setenv("RECOMP_D3D_SCALE", "4", 1);
+    setenv("RECOMP_D3D_MSAA", msaa, 1);
+    RecompD3dPresenter *presenter = nullptr;
+    bool passed = expect("create for held picture", recomp_d3d_presenter_create(&kTestConfig, &presenter));
+    unsetenv("RECOMP_D3D_SCALE");
+    unsetenv("RECOMP_D3D_MSAA");
+    if (!passed) return false;
+
+    // The 4x frame, 16:9, with a checkerboard too fine for 512 texels.
+    constexpr uint32_t width = 1707u, height = 960u;
+    std::vector<uint32_t> pattern(width * height);
+    for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x)
+            pattern[y * width + x] = ((x / 2u + y / 2u) & 1u) != 0u ? 0xffffffffu : 0xff000000u;
+
+    struct Vertex { float x, y, z, rhw, u, v; };
+    const uint16_t indices[] = {0, 1, 2, 3};
+    const auto quad = [&](const RecompD3dPresenterTarget &target, float w, float h, float u, float v, auto setup) {
+        const Vertex vertices[] = {
+            {-0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f}, {w - 0.5f, -0.5f, 0.0f, 1.0f, u, 0.0f},
+            {-0.5f, h - 0.5f, 0.0f, 1.0f, 0.0f, v}, {w - 0.5f, h - 0.5f, 0.0f, 1.0f, u, v}};
+        RecompD3dPresenterCommand command{};
+        command.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+        auto &draw = command.data.draw;
+        draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+        draw.index_count = draw.vertex_count = 4;
+        draw.triangle_count = 2;
+        draw.vertex_stride = sizeof(Vertex);
+        draw.fvf = 0x104u;
+        draw.vertex_bytes = vertices;
+        draw.index_bytes = indices;
+        draw.blend.color_write_mask = 15;
+        draw.has_texture = true;
+        draw.target = target;
+        setup(draw);
+        passed &= expect("held picture draw", recomp_d3d_presenter_submit(presenter, &command));
+    };
+    const auto clear = [&](const RecompD3dPresenterTarget &target) {
+        auto command = clearCommand();
+        command.data.clear.color = 0xff000000u;
+        command.data.clear.target = target;
+        passed &= expect("held picture clear", recomp_d3d_presenter_submit(presenter, &command));
+    };
+    uint32_t swap = 0u;
+    const auto present = [&]() -> std::vector<uint32_t> {
+        recomp_screenshot_request();
+        RecompD3dPresenterCommand command{};
+        command.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
+        command.data.present = {5u, ++swap};
+        passed &= expect("held picture present", recomp_d3d_presenter_submit(presenter, &command));
+        std::vector<uint32_t> pixels;
+        std::error_code error;
+        for (const auto &file : fs::directory_iterator(shots, error)) {
+            SDL_Surface *loaded = SDL_LoadPNG(file.path().u8string().c_str());
+            SDL_Surface *image = loaded ? SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_ARGB8888) : nullptr;
+            if (image != nullptr && image->w == static_cast<int>(width) && image->h == static_cast<int>(height)) {
+                pixels.resize(width * height);
+                for (uint32_t y = 0; y < height; ++y)
+                    std::memcpy(&pixels[y * width], static_cast<const uint8_t *>(image->pixels) + y * image->pitch, width * 4u);
+            }
+            SDL_DestroySurface(image);
+            SDL_DestroySurface(loaded);
+        }
+        fs::remove_all(shots, error);
+        return pixels;
+    };
+    const auto drawPattern = [&] {
+        quad({}, 320.0f, 240.0f, static_cast<float>(width), static_cast<float>(height), [&](auto &draw) {
+            draw.texture.data = 0x82000000u;
+            draw.texture.format_byte = 0x12u;
+            draw.texture.linear = true;
+            draw.texture.width = width;
+            draw.texture.height = height;
+            draw.texture.pitch = width * 4u;
+            draw.texture_bytes = pattern.data();
+            draw.texture_byte_count = width * height * 4u;
+        });
+    };
+
+    const struct { const char *name; uint32_t size; bool front, sharp; } cases[] = {
+        {"last frame", 512u, true, true}, {"frame just drawn", 512u, false, true},
+        {"depth-of-field source", 256u, false, false}};
+    uint32_t address = 0x83000000u;
+    for (const auto &test : cases) {
+        RecompD3dPresenterTarget target{};
+        target.offscreen = target.no_depth = true;
+        target.color.data = address += 0x00200000u;
+        target.color.format_byte = RECOMP_D3D_TEXTURE_FORMAT_A8R8G8B8;
+        target.color.bits_per_pixel = 32u;
+        target.color.render_target = true;
+        target.color.width = target.color.height = test.size;
+        clear({});
+        drawPattern();
+        const auto frame = present();
+        if (!test.front) drawPattern();
+        clear(target);
+        const float size = static_cast<float>(test.size);
+        quad(target, size, size, 320.0f, 240.0f, [&](auto &draw) {
+            draw.texture_is_frontbuffer = test.front;
+            draw.texture_is_backbuffer = !test.front;
+            draw.texture.data = 0x80000000u;
+            draw.texture.linear = true;
+            draw.texture.width = 320u;
+            draw.texture.height = 240u;
+        });
+        clear({});
+        quad({}, 320.0f, 240.0f, 1.0f, 1.0f, [&](auto &draw) { draw.texture = target.color; });
+        const auto held = present();
+        if (frame.size() != pattern.size() || held.size() != pattern.size()) {
+            std::fprintf(stderr, "FAIL held picture %s: no screenshot\n", test.name);
+            passed = false;
+            break;
+        }
+        uint64_t difference = 0u;
+        for (size_t i = 0; i < frame.size(); ++i)
+            difference += static_cast<uint64_t>(std::abs(static_cast<int>(frame[i] & 255u) - static_cast<int>(held[i] & 255u)));
+        const double mean = static_cast<double>(difference) / static_cast<double>(frame.size());
+        std::printf("held picture %s, MSAA %s: mean difference %.2f of 255\n", test.name, msaa, mean);
+        if ((mean < 2.0) != test.sharp) {
+            std::fprintf(stderr, "FAIL held picture %s\n", test.name);
+            passed = false;
+        }
+    }
+    unsetenv("RECOMP_SCREENSHOT_DIR");
+    passed &= expect("destroy after held picture", recomp_d3d_presenter_destroy(&presenter));
+    if (passed) std::puts("PASS testHeldPicture");
+    return passed;
+}
+
 int main()
 {
     // Run tests headless so no windows pop up during CI / test runs
@@ -434,7 +598,11 @@ int main()
         return 77;
     }
 
-    if (!testCreateAndTicks() || !testDraw() || !testMsaa() || !testClose()) {
+    const bool msaa4 = deviceHasMsaa4();
+    if (!msaa4) std::puts("SKIP the 4x MSAA cases: the device has no 4x color and depth targets");
+
+    if (!testCreateAndTicks() || !testDraw() || !testMsaa() ||
+        !testHeldPicture("1") || (msaa4 && !testHeldPicture("4")) || !testClose()) {
         std::fprintf(stderr, "SDL_GPU presenter tests failed!\n");
         return 1;
     }

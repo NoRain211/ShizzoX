@@ -2180,10 +2180,11 @@ void flushSegment(RecompD3dPresenter *presenter)
 }
 
 /* Returns the host texture behind a guest offscreen color target, creating it
-   on first use. A new depthless target of 512x512 or more that takes a copy
-   of the front buffer (the held picture of a scene change) is sized like the
-   main target, so an upscaled frame survives the round trip. Guest
-   coordinates and normalised UVs address either size alike.
+   on first use. A depthless target of 512x512 or more that takes a copy of the
+   frame (the held picture of a scene change) is sized like the main target
+   from then on, so an upscaled frame survives the round trip. The game clears
+   that target before each copy, so it usually exists at guest size by then.
+   Guest coordinates and normalised UVs address either size alike.
    ponytail: size heuristic; key on the consumer if a smaller target blurs. */
 RenderTargetEntry *acquireRenderTarget(
     RecompD3dPresenter *presenter,
@@ -2198,7 +2199,7 @@ RenderTargetEntry *acquireRenderTarget(
         // Custom depth belongs to guest-sized storage; offscreen targets bind no other depth.
         width = desc.width;
         height = desc.height;
-    } else if (!entry && target.no_depth && frame_copy && presenter->scale != 1.0f &&
+    } else if (target.no_depth && frame_copy && presenter->scale != 1.0f &&
                desc.width >= 512u && desc.height >= 512u) {
         width = std::max(width, mainWidth(presenter));
         height = std::max(height, mainHeight(presenter));
@@ -2824,8 +2825,9 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
             color_h = draw.target.color.height;
             target_w = static_cast<float>(color_w);
             target_h = static_cast<float>(color_h);
+            // A scene change copies the last frame or the one just drawn.
             const bool frame_copy = draw.has_texture && layout.pretransformed && !draw.four_tap_filter &&
-                draw.texture_is_frontbuffer;
+                (draw.texture_is_frontbuffer || draw.texture_is_backbuffer);
             RenderTargetEntry *rt = acquireRenderTarget(presenter, draw.target, frame_copy);
             if (rt && rt->texture) {
                 target_color = rt->texture;
