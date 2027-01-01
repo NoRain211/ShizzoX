@@ -38,6 +38,9 @@ namespace {
 constexpr uint32_t kTextureSlots = 4096u;
 constexpr uint32_t kPaletteBytes = 256u * 4u;
 constexpr uint64_t kTargetByteLimit = 64u * 1024u * 1024u;
+// Multisampled copies of offscreen targets and their depth, beside the limit above.
+constexpr uint64_t kMultisampleByteLimit = 192u * 1024u * 1024u;
+constexpr uint64_t kMultisampleDepthTexel = 8u; // D32_FLOAT_S8 as most drivers store it
 constexpr uint32_t kInitialVertexCapacity = 32u * 1024u * 1024u; // 32 MB
 constexpr uint32_t kInitialIndexCapacity = 16u * 1024u * 1024u;  // 16 MB
 // TransformUniforms in floats: the header every draw pushes, then the
@@ -115,6 +118,11 @@ struct RenderTargetEntry {
     // Host size; a held-frame target is larger than its guest size.
     uint32_t width = 0;
     uint32_t height = 0;
+    // Takes the draws once the target holds 3D; `texture` is then its resolve.
+    SDL_GPUTexture *multisample = nullptr;
+    bool resolved = true;
+    // Set when the samples did not fit; the target then stays single-sampled.
+    bool single_sampled = false;
 };
 
 struct DepthTargetEntry {
@@ -122,6 +130,7 @@ struct DepthTargetEntry {
     SDL_GPUTexture *texture = nullptr;
     uint32_t width = 0;
     uint32_t height = 0;
+    bool multisample = false;
 };
 
 SDL_GPUBlendFactor hostBlendFactor(RecompD3dBlendFactor factor, bool alpha_channel)
@@ -415,6 +424,7 @@ struct RecompD3dPresenter {
     std::vector<RenderTargetEntry> render_targets;
     std::vector<DepthTargetEntry> depth_targets;
     uint64_t target_bytes = 0u;
+    uint64_t multisample_bytes = 0u;
 
     bool close_requested = false;
     uint32_t present_count = 0u;
@@ -548,6 +558,20 @@ void ensureBackbufferResolved(RecompD3dPresenter *presenter)
     }
 }
 
+void resolveRenderTarget(RecompD3dPresenter *presenter, RenderTargetEntry &entry)
+{
+    if (entry.resolved || !entry.multisample) return;
+    SDL_GPUColorTargetInfo color_info{};
+    color_info.texture = entry.multisample;
+    color_info.load_op = SDL_GPU_LOADOP_LOAD;
+    color_info.store_op = SDL_GPU_STOREOP_RESOLVE_AND_STORE;
+    color_info.resolve_texture = entry.texture;
+    SDL_GPURenderPass *rpass = SDL_BeginGPURenderPass(getCommandBuffer(presenter), &color_info, 1, nullptr);
+    if (!rpass) return;
+    SDL_EndGPURenderPass(rpass);
+    entry.resolved = true;
+}
+
 void unindexTexture(RecompD3dPresenter *presenter, uint32_t slot)
 {
     const auto range = presenter->texture_index.equal_range(presenter->textures[slot].data);
@@ -569,11 +593,22 @@ RenderTargetEntry *findRenderTarget(RecompD3dPresenter *presenter, const RecompD
     return nullptr;
 }
 
+bool hasMultisampleDepth(const RecompD3dPresenter *presenter, const RecompD3dTextureDesc &desc)
+{
+    for (const auto &entry : presenter->depth_targets) {
+        if (entry.multisample && entry.desc.data == desc.data && entry.width == desc.width && entry.height == desc.height)
+            return true;
+    }
+    return false;
+}
+
+// `multisample` follows the color target's samples.
 SDL_GPUTexture *lookupDepthTarget(
     RecompD3dPresenter *presenter,
     const RecompD3dPresenterTarget &target,
     uint32_t color_width,
-    uint32_t color_height)
+    uint32_t color_height,
+    bool multisample)
 {
     if (target.no_depth) {
         return nullptr;
@@ -597,13 +632,16 @@ SDL_GPUTexture *lookupDepthTarget(
     }
 
     for (const auto &entry : presenter->depth_targets) {
-        if (entry.desc.data == desc.data && entry.width == width && entry.height == height) {
+        if (entry.desc.data == desc.data && entry.width == width && entry.height == height &&
+            entry.multisample == multisample) {
             return entry.texture;
         }
     }
 
-    const uint64_t bytes = static_cast<uint64_t>(width) * height * 4u;
-    if (bytes > kTargetByteLimit - presenter->target_bytes) {
+    const uint64_t texels = static_cast<uint64_t>(width) * height;
+    const uint64_t bytes = multisample ? texels * kMultisampleDepthTexel * presenter->msaa_count : texels * 4u;
+    uint64_t &used = multisample ? presenter->multisample_bytes : presenter->target_bytes;
+    if (bytes > (multisample ? kMultisampleByteLimit : kTargetByteLimit) - used) {
         return nullptr;
     }
 
@@ -615,11 +653,12 @@ SDL_GPUTexture *lookupDepthTarget(
     dt_info.height = height;
     dt_info.layer_count_or_depth = 1;
     dt_info.num_levels = 1;
+    dt_info.sample_count = multisample ? presenter->msaa_samples : SDL_GPU_SAMPLECOUNT_1;
     SDL_GPUTexture *new_dt = SDL_CreateGPUTexture(presenter->device, &dt_info);
     if (!new_dt) return nullptr;
 
-    presenter->depth_targets.push_back({desc, new_dt, width, height});
-    presenter->target_bytes += bytes;
+    presenter->depth_targets.push_back({desc, new_dt, width, height, multisample});
+    used += bytes;
     return new_dt;
 }
 
@@ -718,6 +757,7 @@ SDL_GPUTexture *prepareTexture(RecompD3dPresenter *presenter, const RecompD3dPre
 
     RenderTargetEntry *rt = findRenderTarget(presenter, desc);
     if (rt && rt->texture) {
+        resolveRenderTarget(presenter, *rt);
         return rt->texture;
     }
 
@@ -1810,7 +1850,9 @@ SDL_GPUGraphicsPipeline *getOrCreatePipeline(RecompD3dPresenter *presenter,
     pkey.color_format = color_fmt;
     pkey.depth_format = depth_fmt;
     pkey.sample_count = sample_count;
-    pkey.alpha_to_coverage = sample_count != SDL_GPU_SAMPLECOUNT_1 && draw.depth.alpha_test_enable;
+    // An offscreen target's alpha is read back, so its cutouts keep the hard test.
+    pkey.alpha_to_coverage = sample_count != SDL_GPU_SAMPLECOUNT_1 && draw.depth.alpha_test_enable &&
+        !draw.target.offscreen;
 
     pkey.depth_test_enable = draw.depth.depth_test_enable;
     pkey.depth_write_enable = draw.depth.depth_write_enable;
@@ -2179,6 +2221,20 @@ void flushSegment(RecompD3dPresenter *presenter)
     seg.uniform_data.clear();
 }
 
+// Back to single-sampled, with the pixels drawn so far. False, and nothing
+// changed, when they could not be resolved: the samples are their only copy.
+bool dropMultisample(RecompD3dPresenter *presenter, RenderTargetEntry &entry)
+{
+    if (!entry.multisample) return true;
+    flushSegment(presenter);
+    resolveRenderTarget(presenter, entry);
+    if (!entry.resolved) return false;
+    SDL_ReleaseGPUTexture(presenter->device, entry.multisample);
+    presenter->multisample_bytes -= static_cast<uint64_t>(entry.width) * entry.height * 4u * presenter->msaa_count;
+    entry.multisample = nullptr;
+    return true;
+}
+
 /* Returns the host texture behind a guest offscreen color target, creating it
    on first use. A new depthless target of 512x512 or more that takes a copy
    of the front buffer (the held picture of a scene change) is sized like the
@@ -2236,6 +2292,10 @@ RenderTargetEntry *acquireRenderTarget(
 
     // Queued draws still name the old texture, and its pixels carry over.
     flushSegment(presenter);
+    if (!dropMultisample(presenter, *entry)) {
+        SDL_ReleaseGPUTexture(presenter->device, texture);
+        return entry;
+    }
     SDL_GPUBlitInfo blit{};
     blit.source.texture = entry->texture;
     blit.source.w = entry->width;
@@ -2252,6 +2312,80 @@ RenderTargetEntry *acquireRenderTarget(
     entry->width = width;
     entry->height = height;
     return entry;
+}
+
+/* Gives an offscreen target the MSAA of the main one. The game draws objects
+   such as a shop's item previews into small targets and stretches them over the
+   screen, so their edges show every step. `keep` carries over the pixels drawn
+   so far. Color and depth must have the same samples, so without the memory for
+   both, even for a new depth buffer later, the target is single-sampled for good. */
+void multisampleRenderTarget(
+    RecompD3dPresenter *presenter,
+    const RecompD3dPresenterTarget &target,
+    RenderTargetEntry &entry,
+    bool keep)
+{
+    if (presenter->msaa_samples == SDL_GPU_SAMPLECOUNT_1 || entry.single_sampled) return;
+    const uint64_t samples = static_cast<uint64_t>(entry.width) * entry.height * presenter->msaa_count;
+    const uint64_t bytes = samples * 4u;
+    const bool new_depth = target.custom_depth && !target.no_depth && target.depth.data != 0u &&
+        target.depth.width == entry.width && target.depth.height == entry.height &&
+        !hasMultisampleDepth(presenter, target.depth);
+    const uint64_t needed = (entry.multisample ? 0u : bytes) + (new_depth ? samples * kMultisampleDepthTexel : 0u);
+    bool fits = presenter->multisample_bytes + needed <= kMultisampleByteLimit;
+    SDL_GPUTexture *texture = nullptr;
+    if (fits && !entry.multisample) {
+        SDL_GPUTextureCreateInfo info{};
+        info.type = SDL_GPU_TEXTURETYPE_2D;
+        info.format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+        info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        info.width = entry.width;
+        info.height = entry.height;
+        info.layer_count_or_depth = 1;
+        info.num_levels = 1;
+        info.sample_count = presenter->msaa_samples;
+        texture = SDL_CreateGPUTexture(presenter->device, &info);
+        fits = texture != nullptr;
+    }
+    // The depth buffer comes last: it stays in depth_targets, so a failure must not leave one behind.
+    if (fits && new_depth) fits = lookupDepthTarget(presenter, target, entry.width, entry.height, true) != nullptr;
+    if (!fits) {
+        if (texture) SDL_ReleaseGPUTexture(presenter->device, texture);
+        entry.single_sampled = dropMultisample(presenter, entry);
+        return;
+    }
+    if (entry.multisample) return;
+
+    flushSegment(presenter);
+    entry.multisample = texture;
+    entry.resolved = true;
+    presenter->multisample_bytes += bytes;
+    if (!keep) return;
+
+    // SDL cannot blit into a multisampled texture; draw the old pixels instead.
+    const float w = static_cast<float>(entry.desc.width) - 0.5f, h = static_cast<float>(entry.desc.height) - 0.5f;
+    const float vertices[4][6] = {
+        {-0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f}, {w, -0.5f, 0.0f, 1.0f, 1.0f, 0.0f},
+        {-0.5f, h, 0.0f, 1.0f, 0.0f, 1.0f}, {w, h, 0.0f, 1.0f, 1.0f, 1.0f}};
+    const uint16_t indices[] = {0, 1, 2, 3};
+    RecompD3dPresenterCommand command{};
+    command.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+    auto &draw = command.data.draw;
+    draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+    draw.index_count = draw.vertex_count = 4u;
+    draw.triangle_count = 2u;
+    draw.vertex_stride = sizeof(vertices[0]);
+    draw.fvf = 0x104u;
+    draw.vertex_bytes = vertices;
+    draw.index_bytes = indices;
+    draw.blend.color_write_mask = 15u;
+    draw.has_texture = true;
+    draw.texture = entry.desc;
+    draw.texture.linear = false;  // normalised UVs
+    draw.address_u = draw.address_v = 3u;  // clamp
+    draw.target.offscreen = draw.target.no_depth = true;
+    draw.target.color = entry.desc;
+    recomp_d3d_presenter_submit(presenter, &command);
 }
 
 } // namespace
@@ -2664,17 +2798,25 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
         SDL_GPUTexture *target_color = presenter->backbuffer_color;
         uint32_t color_w = mainWidth(presenter);
         uint32_t color_h = mainHeight(presenter);
+        bool multisample = false;
 
         if (clear.target.offscreen) {
             color_w = clear.target.color.width;
             color_h = clear.target.color.height;
             RenderTargetEntry *rt = acquireRenderTarget(presenter, clear.target, false);
             if (!rt) return RECOMP_D3D_PRESENTER_OUT_OF_MEMORY;
-            target_color = rt->texture;
+            // A target's own depth buffer has one sample count, so it decides from the first clear.
+            if (clear.target.custom_depth) {
+                multisampleRenderTarget(presenter, clear.target, *rt, !clear.clear_color);
+                flushSegment(presenter);
+            }
+            multisample = rt->multisample != nullptr;
+            target_color = multisample ? rt->multisample : rt->texture;
+            rt->resolved = !multisample;
             color_w = rt->width;
             color_h = rt->height;
         }
-        SDL_GPUTexture *target_depth = lookupDepthTarget(presenter, clear.target, color_w, color_h);
+        SDL_GPUTexture *target_depth = lookupDepthTarget(presenter, clear.target, color_w, color_h, multisample);
 
         SDL_GPUCommandBuffer *cmdbuf = getCommandBuffer(presenter);
         SDL_GPUColorTargetInfo color_info{};
@@ -2818,6 +2960,7 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
 
         float target_w = static_cast<float>(color_w);
         float target_h = static_cast<float>(color_h);
+        RenderTargetEntry *offscreen = nullptr;
         if (draw.target.offscreen) {
             target_color_data = draw.target.color.data;
             color_w = draw.target.color.width;
@@ -2828,7 +2971,12 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
                 draw.texture_is_frontbuffer;
             RenderTargetEntry *rt = acquireRenderTarget(presenter, draw.target, frame_copy);
             if (rt && rt->texture) {
-                target_color = rt->texture;
+                // 2D copies cover whole pixels and gain nothing from samples.
+                if (draw.target.custom_depth || !layout.pretransformed) {
+                    multisampleRenderTarget(presenter, draw.target, *rt, true);
+                }
+                offscreen = rt;
+                target_color = rt->multisample ? rt->multisample : rt->texture;
                 host_w = rt->width;
                 host_h = rt->height;
                 target_w = static_cast<float>(rt->width);
@@ -2836,7 +2984,8 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
             }
         }
 
-        SDL_GPUTexture *target_depth = lookupDepthTarget(presenter, draw.target, host_w, host_h);
+        SDL_GPUTexture *target_depth = lookupDepthTarget(presenter, draw.target, host_w, host_h,
+            offscreen && offscreen->multisample);
 
         // Target switch or sampling current render target requires flushing active segment
         if (presenter->segment.target_color != target_color ||
@@ -2875,6 +3024,8 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
             mask_texture = prepareTexture(presenter, refl_cmd);
         }
 
+        if (offscreen && offscreen->multisample) offscreen->resolved = false;
+
         // Append vertex data
         auto &vdata = presenter->segment.vertex_data;
         uint32_t v_offset = static_cast<uint32_t>(vdata.size());
@@ -2911,7 +3062,7 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
         const uint32_t i_size = queued_index_count * sizeof(uint16_t);
 
         const bool is_main = (target_color == presenter->backbuffer_color);
-        const bool use_msaa = is_main && (presenter->msaa_samples != SDL_GPU_SAMPLECOUNT_1);
+        const bool use_msaa = is_main || (offscreen && offscreen->multisample);
         const SDL_GPUSampleCount pass_samples = use_msaa ? presenter->msaa_samples : SDL_GPU_SAMPLECOUNT_1;
         const SDL_GPUTextureFormat color_fmt = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
         const bool use_depth = (target_depth != nullptr);
@@ -3179,6 +3330,7 @@ RecompD3dPresenterError recomp_d3d_presenter_destroy(
     // Release render targets
     for (auto &rt : p->render_targets) {
         if (rt.texture) SDL_ReleaseGPUTexture(p->device, rt.texture);
+        if (rt.multisample) SDL_ReleaseGPUTexture(p->device, rt.multisample);
     }
     p->render_targets.clear();
 
