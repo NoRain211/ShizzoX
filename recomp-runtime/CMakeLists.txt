@@ -786,6 +786,7 @@ if(RECOMP_PROGRAM_DIR)
         body_morph_adapter.c
         cpu_exhibition.c
         title_idle.c
+        auto_player.c
         free_camera.c
         free_camera_adapter.c
         scene_freeze.c
@@ -1130,6 +1131,7 @@ add_executable(recomp_body_morph_test body_morph.c body_morph_test.c)
 add_executable(recomp_animation_palette_test animation_palette.c animation_palette_test.c)
 add_executable(recomp_cpu_exhibition_test cpu_exhibition_test.c)
 add_executable(recomp_title_idle_test title_idle_test.c)
+add_executable(recomp_auto_player_test auto_player_test.c)
 add_executable(recomp_free_camera_test free_camera.c free_camera_test.c)
 add_executable(recomp_scene_freeze_test scene_freeze.c scene_freeze_test.c)
 add_executable(recomp_actor_pose_test actor_pose.c actor_pose_test.c)
@@ -1174,6 +1176,7 @@ add_test(NAME recomp-runtime-body-joints COMMAND recomp_body_joints_test)
 add_test(NAME recomp-runtime-body-morph COMMAND recomp_body_morph_test)
 add_test(NAME recomp-runtime-cpu-exhibition COMMAND recomp_cpu_exhibition_test)
 add_test(NAME recomp-runtime-title-idle COMMAND recomp_title_idle_test)
+add_test(NAME recomp-runtime-auto-player COMMAND recomp_auto_player_test)
 add_test(NAME recomp-runtime-free-camera COMMAND recomp_free_camera_test)
 add_test(NAME recomp-runtime-scene-freeze COMMAND recomp_scene_freeze_test)
 add_test(NAME recomp-runtime-actor-pose COMMAND recomp_actor_pose_test)

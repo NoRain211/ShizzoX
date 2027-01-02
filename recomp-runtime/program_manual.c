@@ -5,6 +5,7 @@
 #include "body_joints_adapter.h"
 #include "body_morph_adapter.h"
 #include "title_idle.h"
+#include "auto_player.h"
 #include "free_camera_adapter.h"
 #include "viewer_menu_adapter.h"
 #include "controller_settings.h"
@@ -531,6 +532,10 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
 #ifdef RECOMP_FULL_PROGRAM
     if (function == NULL) {
         function = recomp_title_idle_lookup_manual(guest_address);
+    }
+
+    if (function == NULL) {
+        function = recomp_auto_player_lookup_manual(guest_address);
     }
     if (function == NULL && guest_address == 0x0001b340u) {
         function = restore_controller_settings;
